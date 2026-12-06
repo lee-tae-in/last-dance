@@ -83,7 +83,11 @@ const server = http.createServer((req, res) => {
   if (u.pathname === SUB.slice(0, -1)) { res.writeHead(301, { location: SUB }); return res.end(); }
   if (u.pathname === SUB || u.pathname === SUB + 'index.html') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(readFileSync(path.join(ROOT, 'index.html')));
+    // 실제 Supabase 설정값은 비우고 제공: A는 '설정 전' 상태로, B는 __LW_CONFIG__로 가짜 백엔드에 연결
+    const html = readFileSync(path.join(ROOT, 'index.html'), 'utf8')
+      .replace(/SUPABASE_URL: '[^']*'/, "SUPABASE_URL: ''")
+      .replace(/SUPABASE_ANON_KEY: '[^']*'/, "SUPABASE_ANON_KEY: ''");
+    return res.end(html);
   }
   res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
 });
