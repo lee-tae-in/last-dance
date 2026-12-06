@@ -82,7 +82,7 @@ function appState(menus) {
       { id: 'pork', name: '돼지 등심', price: 12000, packSize: 1, packUnit: 'kg', packCount: 1 },
       { id: 'oil', name: '튀김유', price: 72000, packSize: 18, packUnit: 'L' }
     ],
-    menus: menus.map((m, i) => ({ id: 'm' + i, name: m.name, price: m.price, major: m.major, minor: m.minor, items: m.items }))
+    menus: menus.map((m, i) => ({ id: 'm' + i, name: m.name, price: m.price, major: m.major, minor: m.minor, items: m.items || [], costMode: m.costMode, quickCost: m.quickCost }))
   };
 }
 // 판매가 10,000원에 "개당 1,000원" 재료 n개 → 원가율 n×10%
@@ -150,7 +150,9 @@ await createStore(U.inc, [
   { name: '판매가 없음', price: '', major: '일식', minor: '돈카츠류', items: [{ ingId: 'unit', qty: 9, unit: '개' }] },
   { name: '단위 불일치', price: 10000, major: '일식', minor: '돈카츠류', items: [{ ingId: 'pork', qty: 100, unit: 'mL' }] },
   { name: '재료 없음', price: 10000, major: '일식', minor: '돈카츠류', items: [] },
-  { name: '없는 재료', price: 10000, major: '일식', minor: '돈카츠류', items: [{ ingId: 'nope', qty: 1, unit: '개' }] }
+  { name: '없는 재료', price: 10000, major: '일식', minor: '돈카츠류', items: [{ ingId: 'nope', qty: 1, unit: '개' }] },
+  { name: '총액 0원', price: 10000, major: '일식', minor: '돈카츠류', costMode: 'quick', quickCost: 0 },
+  { name: '총액 비움', price: 10000, major: '일식', minor: '돈카츠류', costMode: 'quick', quickCost: null }
 ], true);
 check('미완성 메뉴만 있는 가게 → 가게 수에 안 들어감', await peer(U.me, '일식', '돈카츠류'), { scope: 'minor', stores: 2, avg: 50 });
 
@@ -179,6 +181,14 @@ check('A에 우동류 20% 추가 → 우동류 1곳', await peer(U.me, '일식',
 check('돈카츠류는 그대로 2곳 50%', await peer(U.me, '일식', '돈카츠류'), { scope: 'minor', stores: 2, avg: 50 });
 // 일식 전체: A = (30+50+20)/3 = 33.33…, B = 60 → (33.33…+60)/2 = 46.67
 check('일식 전체로 넓히면 1)~3) 다시 계산 → 2곳 46.67%', await peer(U.me, '일식', null), { scope: 'major', stores: 2, avg: 46.67 });
+
+section('5-1. 재료비 총액만 적은 메뉴(빠른 입력)');
+await asUser(U.inc);
+await db.query('update public.stores set app_state = $1', [JSON.stringify(appState([
+  { name: '돼지국밥', price: 9000, major: '한식', minor: '국밥류', costMode: 'quick', quickCost: 3600, items: [{ ingId: 'unit', qty: 9, unit: '개' }] }
+]))]);
+// 총액 모드는 items를 무시하고 quickCost로 계산 → 3,600 ÷ 9,000 = 40%
+check('총액 3,600원·판매가 9,000원 → 국밥류 1곳 40%', await peer(U.me, '한식', '국밥류'), { scope: 'minor', stores: 1, avg: 40 });
 
 section('6. 팀 조사 기록과 가입 가게 연결');
 await asAdmin();

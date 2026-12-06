@@ -288,12 +288,16 @@ app_rows as (
          mn.menu ->> 'major' as major,
          mn.menu ->> 'minor' as minor,
          private.safe_num(mn.menu ->> 'price') as price,
-         ls.cost,
+         -- costMode = 'quick': 재료별로 나누지 않고 한 그릇 재료비 총액(quickCost)만 적은 메뉴
+         case when mn.menu ->> 'costMode' = 'quick'
+              then private.safe_num(mn.menu ->> 'quickCost')
+              else ls.cost end as cost,
          mn.updated_at as confirmed_at,
          mn.is_demo,
          (coalesce(private.safe_num(mn.menu ->> 'price'), 0) > 0
-           and coalesce(ls.line_count, 0) > 0
-           and coalesce(ls.all_ok, false)
+           and case when mn.menu ->> 'costMode' = 'quick'
+                    then coalesce(private.safe_num(mn.menu ->> 'quickCost'), 0) > 0
+                    else coalesce(ls.line_count, 0) > 0 and coalesce(ls.all_ok, false) end
            and coalesce(mn.menu ->> 'name', '') <> ''
            and coalesce(mn.menu ->> 'major', '') <> ''
            and coalesce(mn.menu ->> 'minor', '') <> '') as is_complete

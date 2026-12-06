@@ -469,6 +469,14 @@ try {
     await p.fill('#mf-price', String(o.price));
     await p.selectOption('#mf-major', o.major);
     await p.selectOption('#mf-minor', o.minor);
+    if (o.quickCost) {
+      check('새 메뉴는 총액만 적기가 기본', await p.isChecked('input[name="costMode"][value="quick"]'), true);
+      await p.fill('#mf-quick', String(o.quickCost));
+      await p.getByRole('button', { name: '메뉴 저장하기' }).click();
+      await p.waitForFunction(() => /^#\/my\/menu\/[^/]+$/.test(location.hash));
+      return;
+    }
+    await p.locator('label:has(input[name="costMode"][value="items"])').click();
     await p.click('#add-line-btn');
     await p.waitForSelector('#line-form');
     if (o.pick) {
@@ -479,11 +487,16 @@ try {
       await p.fill('#if-name', o.ing.name);
       await p.fill('#if-size', String(o.ing.size));
       await p.selectOption('#if-unit', o.ing.unit);
-      await p.fill('#if-count', String(o.ing.count || 1));
+      if (o.ing.count > 1) {
+        await p.click('#if-more summary');
+        await p.fill('#if-count', String(o.ing.count));
+      }
+      check('포장 수·가격 종류는 접혀 있음(기본 1개·추정가)', await p.$eval('#if-more', d => d.open), !!(o.ing.count > 1));
       await p.fill('#if-price', String(o.ing.price));
     }
     await p.fill('#lf-qty', String(o.qty));
     await p.selectOption('#lf-unit', o.useUnit);
+    if (o.sentence) check('한 문장 미리보기', await textOf(p, '#lf-preview'), o.sentence);
     await p.getByRole('button', { name: '이 메뉴에 넣기' }).click();
     await p.waitForFunction(() => !document.querySelector('.sheet'));
     await p.getByRole('button', { name: '메뉴 저장하기' }).click();
@@ -506,6 +519,7 @@ try {
 
   section('B2. 메뉴·재료 입력 (같은 화면) · 재료 재사용 · 단위 제한');
   await nav(p1, '#/my/menu/new');
+  await p1.locator('label:has(input[name="costMode"][value="items"])').click();
   await p1.click('#add-line-btn');
   await p1.selectOption('#if-unit', 'L');
   check('산 양이 L이면 쓰는 양은 mL·L만', await p1.$$eval('#lf-unit option', os => os.map(o => o.value)), ['mL', 'L']);
@@ -517,7 +531,7 @@ try {
   check('빈 칸 저장 → 입력 오류 메시지', await textOf(p1, '#e-name'), '메뉴 이름을 적어 주세요');
   await p1.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
   await nav(p1, '#/my/menus');
-  await newMenu(p1, { name: '로스카츠', price: 8000, major: '일식', minor: '돈카츠류', ing: { name: '돼지 등심', size: 1, unit: 'kg', price: 12000 }, qty: 150, useUnit: 'g' });
+  await newMenu(p1, { name: '로스카츠', price: 8000, major: '일식', minor: '돈카츠류', ing: { name: '돼지 등심', size: 1, unit: 'kg', price: 12000 }, qty: 150, useUnit: 'g', sentence: '돼지 등심 1kg을 12,000원에 사서 한 그릇에 150g 써요 → 한 그릇 1,800원' });
   await expectText(p1, '#v-cost', '1,800원', '내 로스카츠 재료비 1,800원');
   await expectText(p1, '#v-rate', '22.5%', '내 로스카츠 원가율 22.5%');
   await p1.fill('#sales-input', '250');
@@ -615,6 +629,25 @@ try {
   await p1.reload();
   check('로그인 상태로 새로고침해도 같은 화면', new URL(p1.url()).pathname + new URL(p1.url()).hash, SUB + '#/my/menu/' + row1.app_state.menus[0].id);
   await expectText(p1, '#v-rate', '22.5%', '새로고침 후 계정 데이터 표시');
+
+  section('B6-1. 쉬운 입력: 총액만 적기 · 여러 봉지 산 재료');
+  await newMenu(p2, { name: '돼지국밥', price: 9000, major: '한식', minor: '국밥류', quickCost: 3600 });
+  await expectText(p2, '#v-cost', '3,600원', '총액만 적어도 재료비 3,600원');
+  await expectText(p2, '#v-rate', '40%', '총액만 적어도 원가율 40%');
+  check('총액 메뉴는 재료별로 나눠 적기 안내', await textOf(p2, '#quick-note'), /총액\(3,600원\)으로만 적은 메뉴/);
+  await waitSaved(p2, '총액 메뉴 저장됨');
+  const quickRow = (await sim.admin(`select m from public.stores, jsonb_array_elements(app_state->'menus') m where owner_id = $1 and m->>'name' = '돼지국밥'`, [U2]))[0].m;
+  check('DB에 costMode·quickCost 저장', [quickRow.costMode, quickRow.quickCost, quickRow.items.length], ['quick', 3600, 0]);
+  await newMenu(p2, { name: '김치찌개', price: 8000, major: '한식', minor: '찌개류', ing: { name: '김치', size: 500, unit: 'g', count: 4, price: 20000 }, qty: 200, useUnit: 'g', sentence: '김치 500g × 4포장을 20,000원에 사서 한 그릇에 200g 써요 → 한 그릇 2,000원' });
+  await expectText(p2, '#v-cost', '2,000원', '500g 4봉지 20,000원 · 200g → 2,000원');
+  await nav(p2, '#/my/menu/new');
+  await p2.fill('#mf-name', '빈 총액');
+  await p2.fill('#mf-price', '7000');
+  await p2.selectOption('#mf-major', '한식');
+  await p2.selectOption('#mf-minor', '기타 한식');
+  await p2.getByRole('button', { name: '메뉴 저장하기' }).click();
+  check('총액 비우고 저장 → 오류', await textOf(p2, '#e-quickCost'), '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요');
+  await p2.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
 
   section('B7. 카카오 공급자가 꺼져 있을 때');
   kakaoEnabled = false;

@@ -463,7 +463,24 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
   function menuCost(menu, ingMap) {
     var price = num(menu && menu.price);
     var priceOk = price > 0;
-    var lines = ((menu && menu.items) || []).map(function (it) {
+    if (menu && menu.costMode === 'quick') {
+      /* 빠른 입력: 한 그릇 재료비 총액만 적은 메뉴 */
+      var q = num(menu.quickCost), qOk = q > 0;
+      var qIssues = [];
+      if (!priceOk) qIssues.push('판매가를 입력해 주세요');
+      if (!qOk) qIssues.push('한 그릇 재료비를 적어 주세요');
+      return {
+        quick: true,
+        price: priceOk ? price : null,
+        cost: qOk ? q : 0,
+        rate: priceOk ? (qOk ? q : 0) / price * 100 : null,
+        margin: priceOk ? price - (qOk ? q : 0) : null,
+        complete: priceOk && qOk && !!(menu && menu.name),
+        lines: [],
+        issues: qIssues
+      };
+    }
+    var lines =((menu && menu.items) || []).map(function (it) {
       var ing = ingMap.get(it.ingId);
       var r = lineCost(it, ing);
       return { item: it, ing: ing || null, ok: r.ok, cost: r.cost, use: r.use, reason: r.reason };
@@ -1476,6 +1493,7 @@ function showErrors(container, errors) {
     var err = $('#e-' + key, container);
     var input = $('[data-field="' + key + '"]', container);
     if (err) { err.hidden = false; err.textContent = errors[key]; }
+    var fold = input && input.closest('details:not([open])'); if (fold) fold.open = true;
     if (input) { input.setAttribute('aria-invalid', 'true'); if (err) input.setAttribute('aria-describedby', err.id); if (!firstBad) firstBad = input; }
   });
   if (firstBad) firstBad.focus();
@@ -1863,7 +1881,9 @@ Screens.menu = {
       '<ul class="legend"><li><span class="sw" style="background:var(--series-cost)"></span><span>재료비<b>' + won(k.cost) + '</b><span class="tiny">판매가의 ' + pct(k.rate) + '</span></span></li>' +
       '<li><span class="sw" style="background:var(--series-margin)"></span><span>재료비를 빼고 남는 금액<b' + (negMargin ? ' style="color:var(--bad-text)"' : '') + '>' + won(k.margin) + '</b><span class="tiny">' + (k.rate === null ? '' : negMargin ? '판매가보다 재료비가 커서 손해예요' : '판매가의 ' + pct(100 - k.rate)) + '</span></span></li></ul></div></section>' +
       '<section class="card" aria-labelledby="ing-h"><div class="row between"><h2 id="ing-h">재료별 금액</h2><span class="tiny">비싼 순</span></div>' +
-      (lines.length ? '<ul class="list">' + lineHtml + '</ul><div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
+      (k.quick ? '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.cost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
+        '<a class="btn btn-secondary btn-sm" href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">재료별로 나눠 적기</a>'
+        : lines.length ? '<ul class="list">' + lineHtml + '</ul><div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
       '<section class="card stack-sm" aria-labelledby="sales-h"><h2 id="sales-h">한 달 판매량</h2><p class="tiny">구매처를 바꿨을 때 한 달 절약액을 계산하는 데 써요.</p>' +
       '<div class="seg" role="radiogroup" aria-label="판매량 입력 방식">' +
       '<label><input type="radio" name="salesMode" value="monthly" data-change="sales-mode"' + (m.salesMode !== 'daily' ? ' checked' : '') + '><span>월 판매량 직접 입력</span></label>' +
@@ -1885,13 +1905,14 @@ function getDraft(r) {
   if (d) return d;
   var st = S(), m = r.id ? findMenu(st, r.id) : null;
   if (r.id && !m) return null;
-  d = m ? { id: m.id, name: m.name, price: m.price, major: m.major, minor: m.minor, targetRate: m.targetRate, items: clone(m.items || []), dirty: false }
-    : { id: null, name: '', price: '', major: '', minor: '', targetRate: 35, items: [], dirty: false };
+  d = m ? { id: m.id, name: m.name, price: m.price, major: m.major, minor: m.minor, targetRate: m.targetRate, items: clone(m.items || []),
+      costMode: m.costMode === 'quick' ? 'quick' : 'items', quickCost: m.quickCost === undefined || m.quickCost === null ? '' : m.quickCost, dirty: false }
+    : { id: null, name: '', price: '', major: '', minor: '', targetRate: 35, items: [], costMode: 'quick', quickCost: '', dirty: false };
   App.ui.drafts[key] = d;
   return d;
 }
 function currentDraft() { return App.route.name === 'menuEdit' ? getDraft(App.route) : null; }
-function draftAsMenu(d) { return { name: d.name, price: d.price, items: d.items }; }
+function draftAsMenu(d) { return { name: d.name, price: d.price, items: d.items, costMode: d.costMode, quickCost: d.quickCost }; }
 function draftLinesHtml(d, st) {
   var map = ingMapOf(st);
   if (!d.items.length) return '<p class="muted" style="padding:8px 0">아직 넣은 재료가 없어요. 아래 ‘재료 추가’를 눌러 주세요.</p>';
@@ -1915,7 +1936,7 @@ Screens.menuEdit = {
   render: function (r) {
     var st = S(), c = r.ctx, d = getDraft(r);
     if (!d) return notFoundHtml('메뉴를 찾을 수 없어요', 'menus');
-    var isNew = !r.id;
+    var isNew = !r.id, quick = d.costMode === 'quick';
     App.title = isNew ? '내 메뉴 추가' : '메뉴 수정';
     var cat = categoryOptions(d.major, d.minor);
     var back = isNew ? href(c, 'menus') : href(c, 'menu/' + encodeURIComponent(r.id));
@@ -1931,11 +1952,19 @@ Screens.menuEdit = {
       '<span class="field-help">다른 가게와 비교할 때 같은 소분류끼리 먼저 비교해요. 예) 로스카츠·히레카츠 → 일식 › 돈카츠류</span></div>' +
       '<label class="field"><span class="field-label">목표 원가율</span><div class="input-wrap"><input class="input" id="mf-target" data-field="targetRate" data-input="draft" data-key="targetRate" inputmode="decimal" value="' + esc(d.targetRate) + '"><span class="suffix">%</span></div>' + fieldError('e-targetRate') +
       '<span class="field-help">처음에는 35%예요. ‘다른 가게 평균과 비교하기’를 끄면 이 목표와 비교해요.</span></label></section>' +
-      '<section class="card stack-sm" aria-labelledby="mf-ing"><div class="row between"><h2 id="mf-ing">재료</h2></div>' +
-      '<p class="tiny">재료마다 ‘산 양·산 가격’과 ‘한 그릇에 쓰는 양’을 따로 적어요. 한 번 등록한 재료는 다른 메뉴에서 골라 쓸 수 있어요.</p>' +
+      '<section class="card stack-sm" aria-labelledby="mf-ing"><h2 id="mf-ing">한 그릇 재료비</h2>' +
+      '<div class="seg" role="radiogroup" aria-label="재료비 적는 방법">' +
+      '<label><input type="radio" name="costMode" value="quick" data-change="cost-mode"' + (quick ? ' checked' : '') + '><span>총액만 적기</span></label>' +
+      '<label><input type="radio" name="costMode" value="items" data-change="cost-mode"' + (quick ? '' : ' checked') + '><span>재료별로 적기</span></label></div>' +
+      '<div id="cost-quick" class="stack-sm"' + (quick ? '' : ' hidden') + '>' +
+      '<label class="field"><span class="field-label">한 그릇 재료비를 대충 알면 바로 적어요</span><div class="input-wrap"><input class="input" id="mf-quick" data-field="quickCost" data-input="draft" data-key="quickCost" data-money inputmode="numeric" value="' + esc(plainMoney(d.quickCost)) + '" placeholder="예) 3000" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-quickCost') +
+      '<span class="field-help">판매가와 이 금액만 있으면 원가율이 바로 나와요. 재료별로 나눠 적는 건 나중에 해도 돼요.</span></label>' +
+      (d.items.length ? '<p class="tiny">총액으로 저장하면 넣어 둔 재료 ' + d.items.length + '개는 이 메뉴에서 빠져요.</p>' : '') + '</div>' +
+      '<div id="cost-items" class="stack-sm"' + (quick ? ' hidden' : '') + '>' +
+      '<p class="tiny">재료마다 산 양·산 가격과 한 그릇에 쓰는 양을 적으면 합계를 계산해요. 한 번 등록한 재료는 다른 메뉴에서 골라 쓸 수 있어요.</p>' +
       '<div id="draft-lines">' + draftLinesHtml(d, st) + '</div>' + fieldError('e-items') +
       '<button type="button" class="btn btn-secondary" data-act="add-line" id="add-line-btn" data-field="items">' + ICON.plus + ' 재료 추가</button>' +
-      '<p class="tiny">재료의 산 가격·산 양은 <a href="' + href(c, 'ingredients') + '">재료 관리</a>에서 고칠 수 있어요(쓰는 메뉴 모두에 적용).</p></section>' +
+      '<p class="tiny">재료의 산 가격·산 양은 <a href="' + href(c, 'ingredients') + '">재료 관리</a>에서 고칠 수 있어요(쓰는 메뉴 모두에 적용).</p></div></section>' +
       '<section class="card stack-sm" aria-labelledby="mf-sum"><h2 id="mf-sum">미리 보는 결과</h2><div id="draft-summary" aria-live="polite">' + draftSummaryHtml(d, st) + '</div></section>' +
       '<div class="stack-sm"><button type="submit" class="btn btn-primary">' + (isNew ? '메뉴 저장하기' : '바꾼 내용 저장하기') + '</button>' +
       (isNew ? '' : '<button type="button" class="btn btn-danger" data-act="delete-menu">이 메뉴 삭제</button>') + '</div>' +
@@ -1960,7 +1989,9 @@ function saveMenu(form) {
   else if (!d.minor) errors.minor = '소분류를 골라 주세요';
   var t = C.num(d.targetRate);
   if (!(t > 0 && t <= 100)) errors.targetRate = '목표 원가율은 1~100 사이 숫자로 적어 주세요';
-  if (!d.items.length) errors.items = '재료를 1개 이상 넣어 주세요';
+  var quick = d.costMode === 'quick';
+  if (quick) { if (!C.isPos(d.quickCost)) errors.quickCost = '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요'; }
+  else if (!d.items.length) errors.items = '재료를 1개 이상 넣어 주세요';
   if (!showErrors(form, errors)) { toast('빨간 글씨로 표시한 칸을 확인해 주세요.', { type: 'error' }); return; }
   var id = d.id || newId('m');
   commit(function (s) {
@@ -1971,7 +2002,9 @@ function saveMenu(form) {
       s.menus.push(m);
     }
     m.name = name; m.price = C.num(d.price); m.major = d.major; m.minor = d.minor; m.targetRate = t;
-    m.items = clone(d.items).map(function (it) { return { id: it.id, ingId: it.ingId, qty: C.num(it.qty), unit: it.unit }; });
+    m.costMode = quick ? 'quick' : 'items';
+    m.quickCost = quick ? C.num(d.quickCost) : null;
+    m.items = quick ? [] : clone(d.items).map(function (it) { return { id: it.id, ingId: it.ingId, qty: C.num(it.qty), unit: it.unit }; });
     m.updatedAt = now;
     if (!s.bep.menuId) s.bep.menuId = id;
   }, { render: false });
@@ -1983,6 +2016,7 @@ function saveMenu(form) {
 /* 재료 입력 양식(공용) */
 function ingFormHtml(v, o) {
   o = o || {};
+  if (o.sentence) return ingSentenceHtml(v);
   return '<div class="stack-sm">' +
     '<label class="field"><span class="field-label">재료 이름</span><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(v.name || '') + '" autocomplete="off" placeholder="예) 돼지 등심">' + fieldError('e-ingName') + '</label>' +
     '<fieldset class="fieldset field"><legend>산 양 <span class="tiny">(포장 1개에 든 양)</span></legend>' +
@@ -1997,6 +2031,24 @@ function ingFormHtml(v, o) {
     '<label><input type="radio" name="priceKind" value="actual"' + (v.priceKind === 'actual' ? ' checked' : '') + '><span>실제 구매가</span></label></div>' +
     '<span class="field-help">영수증 등으로 실제로 산 가격을 확인했다면 ‘실제 구매가’를 골라 주세요.</span></fieldset>' +
     '<p class="card-sub small" id="if-preview" aria-live="polite">' + esc(ingPreviewText(v)) + '</p></div>';
+}
+/* 메뉴에 재료 넣기용 짧은 양식: 질문 3개로 묻고, 포장 수·가격 종류는 접어 둠(기본값 1개·추정가) */
+function ingSentenceHtml(v) {
+  var more = C.num(v.packCount) > 1 || v.priceKind === 'actual';
+  return '<div class="stack-sm">' +
+    '<label class="field"><span class="field-label">무엇을 샀나요?</span><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(v.name || '') + '" autocomplete="off" placeholder="예) 돼지 등심">' + fieldError('e-ingName') + '</label>' +
+    '<fieldset class="fieldset field"><legend>얼마만큼 샀나요?</legend>' +
+    '<div class="qty-row"><input class="input" id="if-size" name="packSize" data-field="packSize" inputmode="decimal" value="' + esc(plainMoney(v.packSize)) + '" placeholder="예) 1" aria-label="산 양" autocomplete="off">' +
+    '<select class="select" id="if-unit" name="packUnit" data-field="packUnit" aria-label="산 양 단위">' + unitOptions(null, v.packUnit || 'kg', true) + '</select></div>' + fieldError('e-packSize') + '</fieldset>' +
+    '<label class="field"><span class="field-label">얼마 주고 샀나요?</span><div class="input-wrap"><input class="input" id="if-price" name="price" data-field="price" data-money inputmode="numeric" value="' + esc(plainMoney(v.price)) + '" placeholder="예) 12000" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-price') + '</label>' +
+    '<details class="card-sub" id="if-more"' + (more ? ' open' : '') + '><summary>여러 봉지 샀거나 영수증 가격이에요</summary><div class="stack-sm" style="margin-top:8px">' +
+    '<div class="pack-row"><label for="if-count" class="muted small">몇 봉지·팩·묶음 샀나요?<br><span class="tiny">위 ‘얼마만큼’은 한 봉지에 든 양</span></label>' +
+    '<div class="input-wrap"><input class="input" id="if-count" name="packCount" data-field="packCount" inputmode="numeric" value="' + esc(v.packCount || 1) + '" autocomplete="off"><span class="suffix">개</span></div></div>' + fieldError('e-packCount') +
+    '<span class="field-help">예) 500g 봉지 4개를 20,000원에 → 500 g, 20000원, 4개</span>' +
+    '<fieldset class="fieldset field"><legend>가격 종류</legend><div class="seg">' +
+    '<label><input type="radio" name="priceKind" value="estimate"' + (v.priceKind !== 'actual' ? ' checked' : '') + '><span>추정가</span></label>' +
+    '<label><input type="radio" name="priceKind" value="actual"' + (v.priceKind === 'actual' ? ' checked' : '') + '><span>실제 구매가</span></label></div>' +
+    '<span class="field-help">영수증으로 확인한 가격이면 ‘실제 구매가’를 골라 주세요. 나중에 재료 관리에서도 바꿀 수 있어요.</span></fieldset></div></details></div>';
 }
 function readIngForm(form) {
   var fd = new FormData(form);
@@ -2061,14 +2113,14 @@ function lineSheetHtml() {
           '<span><b>' + esc(i.name) + '</b> ' + kindBadge(i.priceKind) + '<br><span class="tiny">산 양 ' + esc(packText(i)) + ' · ' + won(i.price) + ' · ' + esc(comparePriceText(i)) + '</span></span></label>';
       }).join('') + '</div>' + fieldError('e-pick');
   } else {
-    body = '<p class="tiny">새로 등록한 재료는 다음 메뉴에서도 골라 쓸 수 있어요.</p>' + ingFormHtml(ls.form, {});
+    body = ingFormHtml(ls.form, { sentence: true });
   }
-  return sheetHead(editing ? '재료 사용량 바꾸기' : '재료 추가', '산 양과 한 그릇에 쓰는 양을 따로 적어요') +
+  return sheetHead(editing ? '재료 사용량 바꾸기' : '재료 추가', '산 것과 한 그릇에 쓰는 양만 적으면 돼요') +
     '<form id="line-form" data-submit="line-confirm" novalidate class="stack">' + tabs + '<div id="line-tab-body" class="stack-sm">' + body + '</div>' +
-    '<fieldset class="fieldset field"><legend>한 그릇에 쓰는 양</legend><div class="qty-row">' +
+    '<fieldset class="fieldset field"><legend>한 그릇에 얼마나 쓰나요?</legend><div class="qty-row">' +
     '<input class="input" id="lf-qty" name="qty" data-field="qty" inputmode="decimal" value="' + esc(plainMoney(ls.qty)) + '" placeholder="예) 150" aria-label="한 그릇에 쓰는 양" autocomplete="off">' +
     '<select class="select" id="lf-unit" name="unit" aria-label="쓰는 양 단위">' + unitOptions(dim, ls.unit) + '</select></div>' + fieldError('e-qty') +
-    '<span class="field-help">무게는 g·kg, 부피는 mL·L, 개수는 개로 적어요. 산 양과 같은 종류의 단위만 고를 수 있어요.</span></fieldset>' +
+    '<span class="field-help">산 단위가 kg·g이면 g·kg, L·mL이면 mL·L, 개면 개로 적어요.</span></fieldset>' +
     '<p class="card-sub" id="lf-preview" aria-live="polite"></p>' +
     '<div class="sheet-actions"><button type="submit" class="btn btn-primary">' + (editing ? '바꾸기' : '이 메뉴에 넣기') + '</button></div></form>';
 }
@@ -2085,8 +2137,15 @@ function linePreviewUpdate() {
   if (!ing) { out.textContent = '재료를 고르고 쓰는 양을 적으면 한 그릇 재료비를 계산해요.'; return; }
   var lc = C.lineCost({ qty: ls.qty, unit: ls.unit }, ing);
   if (!lc.ok) { out.textContent = lc.reason; return; }
-  var dim = C.unitDim(ing.packUnit);
-  out.innerHTML = '이 메뉴 한 그릇 재료비: <b>' + won(lc.cost) + '</b><br><span class="tiny">' + esc(won(ing.price) + ' ÷ ' + baseText(C.packBaseQty(ing), dim) + ' × ' + baseText(lc.use, dim)) + '</span>';
+  out.innerHTML = '<span id="lf-sentence">' + esc(lineSentence(ing, ls.qty, ls.unit)) + '</span> → 한 그릇 <b>' + won(lc.cost) + '</b>';
+}
+/** 예) 돼지 등심 1kg을 12,000원에 사서 한 그릇에 150g 써요 */
+function lineSentence(ing, qty, unit) {
+  var bought = packText(ing).replace(/ \(전체 .*\)$/, '');
+  var last = bought.slice(-1);
+  /* g·kg(그램)은 받침 있음, L·mL(리터)는 없음, 한글은 받침 여부로 */
+  var josa = /[가-힣]/.test(last) ? ((last.charCodeAt(0) - 0xAC00) % 28 ? '을' : '를') : (last === 'g' ? '을' : '를');
+  return (ing.name ? ing.name + ' ' : '') + bought + josa + ' ' + won(ing.price) + '에 사서 한 그릇에 ' + C.fmtQty(qty, unit) + ' 써요';
 }
 function syncLineUnits() {
   var sel = $('#lf-unit');
@@ -2953,6 +3012,14 @@ var Changes = {
     minor.disabled = !d.major;
   },
   'draft-minor': function (el) { var d = currentDraft(); if (d) { d.minor = el.value; d.dirty = true; } },
+  'cost-mode': function (el) {
+    var d = currentDraft(); if (!d) return;
+    d.costMode = el.value === 'items' ? 'items' : 'quick'; d.dirty = true;
+    var q = $('#cost-quick'), it = $('#cost-items');
+    if (q) q.hidden = d.costMode !== 'quick';
+    if (it) it.hidden = d.costMode === 'quick';
+    var sum = $('#draft-summary'); if (sum) sum.innerHTML = draftSummaryHtml(d, S());
+  },
   'line-tab': function (el) {
     var ls = App.ui.lineSheet; if (!ls) return;
     var form = $('#line-form');

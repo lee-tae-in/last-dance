@@ -53,6 +53,10 @@ check('원가율 100% 초과도 실제 값', over.rate, 180);
 check('남는 금액 음수도 실제 값', over.margin, -800);
 check('화면 표시: 음수 금액', C.fmtWon(over.margin), '−800원');
 check('화면 표시: 원가율 반올림', C.fmtPct(27.375), '27.4%');
+const quick = C.menuCost({ name: '국밥', price: 9000, costMode: 'quick', quickCost: '3,600', items: menu.items }, ingMap);
+check('총액만 적기: 원가 = 적은 총액 (재료 목록 무시)', [quick.cost, quick.rate, quick.margin, quick.complete, quick.lines.length], [3600, 40, 5400, true, 0]);
+const quickEmpty = C.menuCost({ name: '국밥', price: 9000, costMode: 'quick', quickCost: '' }, ingMap);
+check('총액 비어 있으면 미완성', [quickEmpty.complete, quickEmpty.issues], [false, ['한 그릇 재료비를 적어 주세요']]);
 
 /* 2. 구매처: 1kg 10,000원, 월 250그릇 → 월 75,000원 절감 */
 section('2. 구매처 변경 절감액');
