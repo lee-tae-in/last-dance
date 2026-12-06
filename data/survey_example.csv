@@ -1,0 +1,4 @@
+surveyed_on,source,store_key,menu_name,major_category,minor_category,menu_price,ingredient_cost,price_basis,cost_basis,surveyor,note,is_demo
+2026-11-02,가져오기 연습용 가짜 행,DEMO-01,로스카츠,일식,돈카츠류,9000,4300,연습용 숫자(실제 조사 아님),연습용 숫자(실제 조사 아님),팀원 이름,가져오기 연습 후 삭제,true
+2026-11-02,가져오기 연습용 가짜 행,DEMO-01,히레카츠,일식,돈카츠류,10000,5100,연습용 숫자(실제 조사 아님),연습용 숫자(실제 조사 아님),팀원 이름,가져오기 연습 후 삭제,true
+2026-11-03,가져오기 연습용 가짜 행,DEMO-02,물냉면,한식,냉면류,9000,2600,연습용 숫자(실제 조사 아님),연습용 숫자(실제 조사 아님),팀원 이름,가져오기 연습 후 삭제,true

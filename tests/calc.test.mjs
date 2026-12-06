@@ -1,0 +1,139 @@
+// 계산 핵심(index.html 안의 <script id="calc-core">)을 그대로 꺼내 검산합니다.
+// 실행: node calc.test.mjs
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const html = readFileSync(path.join(here, '..', 'index.html'), 'utf8');
+const m = html.match(/<script id="calc-core">([\s\S]*?)<\/script>/);
+if (!m) throw new Error('calc-core 스크립트를 찾지 못했어요');
+const sandbox = {};
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(m[1], sandbox);
+const C = sandbox.CostCalc;
+
+let pass = 0, fail = 0;
+function check(name, actual, expected, eps = 1e-9) {
+  const ok = (typeof expected === 'number' && typeof actual === 'number')
+    ? Math.abs(actual - expected) <= eps
+    : JSON.stringify(actual) === JSON.stringify(expected);
+  if (ok) { pass++; console.log(`  ✔ ${name} → ${JSON.stringify(actual)}`); }
+  else { fail++; console.log(`  ✘ ${name}: 기대 ${JSON.stringify(expected)}, 실제 ${JSON.stringify(actual)}`); }
+}
+function section(t) { console.log(`\n■ ${t}`); }
+
+/* 1. 등심 1kg 12,000원, 한 그릇 150g → 1,800원 */
+section('1. 재료 한 그릇 비용');
+const deungsim = { id: 'i1', name: '돼지 등심', price: 12000, packSize: 1, packUnit: 'kg', packCount: 1 };
+check('등심 단가(원/g)', C.unitPrice(deungsim), 12);
+check('등심 150g 비용', C.lineCost({ ingId: 'i1', qty: 150, unit: 'g' }, deungsim).cost, 1800);
+check('같은 재료 0.15kg로 입력해도', C.lineCost({ ingId: 'i1', qty: 0.15, unit: 'kg' }, deungsim).cost, 1800);
+check('포장 크기×포장 수 (1kg×2봉 8,000원 → 원/g)', C.unitPrice({ price: 8000, packSize: 1, packUnit: 'kg', packCount: 2 }), 4);
+check('L↔mL (18L 72,000원, 100mL)', C.lineCost({ qty: 100, unit: 'mL' }, { price: 72000, packSize: 18, packUnit: 'L' }).cost, 400);
+check('개수는 개 그대로 (30개 9,000원, 1개)', C.lineCost({ qty: 1, unit: '개' }, { price: 9000, packSize: 30, packUnit: '개' }).cost, 300);
+check('무게↔부피는 환산 안 함', C.lineCost({ qty: 100, unit: 'mL' }, deungsim).ok, false);
+check('무게↔개수도 환산 안 함', C.lineCost({ qty: 1, unit: '개' }, deungsim).ok, false);
+check('100g당 비교가', C.comparePrice(deungsim).value, 1200);
+check('입력값 "12,000원" 해석', C.num('12,000원'), 12000);
+
+/* 메뉴 원가·원가율·남는 금액 */
+section('메뉴 원가 공식');
+const ingMap = C.indexById([deungsim, { id: 'i2', name: '쌀', price: 60000, packSize: 20, packUnit: 'kg' }]);
+const menu = { name: '테스트', price: 8000, items: [{ ingId: 'i1', qty: 150, unit: 'g' }, { ingId: 'i2', qty: 130, unit: 'g' }] };
+const mc = C.menuCost(menu, ingMap);
+check('원가 = 1,800 + 390', mc.cost, 2190);
+check('원가율 = 원가 ÷ 판매가 × 100', mc.rate, 27.375);
+check('남는 금액 = 판매가 − 원가', mc.margin, 5810);
+check('완성 메뉴', mc.complete, true);
+const over = C.menuCost({ name: '적자', price: 1000, items: [{ ingId: 'i1', qty: 150, unit: 'g' }] }, ingMap);
+check('원가율 100% 초과도 실제 값', over.rate, 180);
+check('남는 금액 음수도 실제 값', over.margin, -800);
+check('화면 표시: 음수 금액', C.fmtWon(over.margin), '−800원');
+check('화면 표시: 원가율 반올림', C.fmtPct(27.375), '27.4%');
+
+/* 2. 구매처: 1kg 10,000원, 월 250그릇 → 월 75,000원 절감 */
+section('2. 구매처 변경 절감액');
+const menus = [{ id: 'm1', name: '로스카츠', price: 8000, salesMode: 'monthly', monthlySales: 250, items: [{ ingId: 'i1', qty: 150, unit: 'g' }] }];
+const cand = { price: 10000, packSize: 1, packUnit: 'kg', packCount: 1 };
+const imp = C.quoteImpact(deungsim, cand, menus, 30);
+check('현재 단가(원/g)', imp.currentUnit, 12);
+check('후보 단가(원/g)', imp.candidateUnit, 10);
+check('미리보기 중 한 그릇 비용은 그대로', imp.perMenu[0].costBefore, 1800);
+check('적용하면 한 그릇 비용', imp.perMenu[0].costAfter, 1500);
+check('월 절감액 = (12−10) × 150 × 250', imp.total, 75000);
+const after = { ...deungsim, price: 10000, packSize: 1, packUnit: 'kg', packCount: 1 };
+check('새 가격 적용 후 재계산 1,500원', C.lineCost({ qty: 150, unit: 'g' }, after).cost, 1500);
+const pricier = C.quoteImpact(deungsim, { price: 13000, packSize: 1, packUnit: 'kg' }, menus, 30);
+check('후보가 더 비싸면 음수(월 증가)', pricier.total, -37500);
+const noSales = C.quoteImpact(deungsim, cand, [{ ...menus[0], monthlySales: '' }], 30);
+check('판매량 없으면 합계 없음(판매량 입력 필요)', noSales.total, null);
+check('판매량 없는 메뉴 목록', noSales.missing.length, 1);
+const daily = C.quoteImpact(deungsim, cand, [{ ...menus[0], salesMode: 'daily', dailySales: 10 }], 25);
+check('하루 10그릇 × 25일', daily.total, 2 * 150 * 250);
+const partial = C.quoteImpact(deungsim, cand, [menus[0], { id: 'm2', name: '히레', items: [{ ingId: 'i1', qty: 100, unit: 'g' }] }], 30);
+check('일부 메뉴만 판매량 있을 때 포함된 메뉴 수', partial.included.length, 1);
+check('일부 메뉴만 판매량 있을 때 합계', partial.total, 75000);
+const twoPack = C.quoteImpact(deungsim, { price: 23000, packSize: 2, packUnit: 'kg' }, menus, 30);
+check('2kg 23,000원 후보 → 11.5원/g, 월 18,750원', twoPack.total, 18750);
+
+/* 3. 가게 동일 비중 평균 */
+section('3. 다른 가게 평균 (가게마다 같은 비중)');
+const recs = [
+  { storeKey: 'A', menuKey: '로스카츠', major: '일식', minor: '돈카츠류', rate: 30 },
+  { storeKey: 'A', menuKey: '히레카츠', major: '일식', minor: '돈카츠류', rate: 50 },
+  { storeKey: 'B', menuKey: '로스카츠', major: '일식', minor: '돈카츠류', rate: 60 }
+];
+const pa = C.peerAverage(recs, { major: '일식', minor: '돈카츠류' });
+check('A 가게 평균', pa.perStore.find(p => p.storeKey === 'A').average, 40);
+check('B 가게 평균', pa.perStore.find(p => p.storeKey === 'B').average, 60);
+check('최종 평균 (40+60)/2', pa.average, 50);
+check('비교 가게 수', pa.storeCount, 2);
+check('(참고) 메뉴 단순평균이었다면 46.67 → 사용 안 함', Math.round((30 + 50 + 60) / 3 * 100) / 100, 46.67);
+check('내 가게 제외', C.peerAverage(recs, { major: '일식', minor: '돈카츠류', excludeStoreKey: 'B' }).average, 40);
+check('내 가게 제외 후 가게 수', C.peerAverage(recs, { major: '일식', minor: '돈카츠류', excludeStoreKey: 'B' }).storeCount, 1);
+check('시연 데이터 제외', C.peerAverage([...recs, { storeKey: 'D', menuKey: 'x', major: '일식', minor: '돈카츠류', rate: 99, isDemo: true }], { major: '일식', minor: '돈카츠류' }).average, 50);
+check('미완성 메뉴 제외', C.peerAverage([...recs, { storeKey: 'E', menuKey: 'x', major: '일식', minor: '돈카츠류', rate: 99, complete: false }], { major: '일식', minor: '돈카츠류' }).storeCount, 2);
+check('0곳이면 평균 없음', C.peerAverage(recs, { major: '일식', minor: '우동류' }), { storeCount: 0, average: null, perStore: [] });
+const wide = C.peerAverage([...recs, { storeKey: 'B', menuKey: '냉모밀', major: '일식', minor: '우동류', rate: 20 }], { major: '일식' });
+check('대분류(일식 전체)로 넓히면 B=(60+20)/2=40, 전체 (40+40)/2', wide.average, 40);
+const dup = C.peerAverage([
+  { storeKey: 'A', menuKey: '로스 카츠', major: '일식', minor: '돈카츠류', rate: 70, confirmedAt: '2026-01-01' },
+  { storeKey: 'A', menuKey: '로스카츠', major: '일식', minor: '돈카츠류', rate: 40, confirmedAt: '2026-06-01' }
+], { major: '일식', minor: '돈카츠류' });
+check('같은 가게·같은 메뉴는 최신 확인값만', dup.average, 40);
+
+section('목표/평균 비교 문장용 차이');
+check('42 vs 35 → 7%p 높음', C.compareRate(42, 35), { dir: 'higher', diff: 7 });
+check('42 vs 45 → 3%p 낮음', C.compareRate(42, 45), { dir: 'lower', diff: 3 });
+check('같으면 same', C.compareRate(35.04, 35), { dir: 'same', diff: 0 });
+
+/* 4. 손익분기점 */
+section('4. 손익분기점 (한 메뉴)');
+const be = C.breakEven(3000000, 5000, 25);
+check('월 필요 그릇 수', be.monthly, 600);
+check('하루 필요 그릇 수', be.daily, 24);
+check('금액 표시', C.fmtManwon(3000000), '300만 원');
+check('남는 금액 0 이하 → 계산 불가 사유', C.breakEven(3000000, -100, 25).reason, 'margin');
+check('영업일수 32 → 오류', C.breakEven(3000000, 5000, 32).reason, 'days');
+check('영업일수 0 → 오류', C.breakEven(3000000, 5000, 0).reason, 'days');
+const tricky = C.breakEven(1000000, 3000, 30);
+check('각각 계산 후 올림: 월 333.33→334', tricky.monthly, 334);
+check('각각 계산 후 올림: 하루 11.11→12', tricky.daily, 12);
+
+/* 5. 여러 메뉴 손익분기 */
+section('5. 손익분기점 (여러 메뉴 6:4)');
+const ratio = C.parseRatio('6:4');
+check('비율 6:4 읽기', ratio, [6, 4]);
+check('비율 "6 / 4" 읽기', C.parseRatio('6 / 4'), [6, 4]);
+const wm = C.weightedMargin([{ margin: 5000, ratio: 6 }, { margin: 3000, ratio: 4 }]);
+check('평균 남는 금액 5,000×0.6 + 3,000×0.4', wm.margin, 4200);
+check('비율 60:40도 같은 결과', C.weightedMargin([{ margin: 5000, ratio: 60 }, { margin: 3000, ratio: 40 }]).margin, 4200);
+const be2 = C.breakEven(3000000, wm.margin, 25);
+check('월 714.29 → 715', be2.monthly, 715);
+check('하루 28.57 → 29', be2.daily, 29);
+
+console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
+process.exit(fail ? 1 : 0);

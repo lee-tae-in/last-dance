@@ -1,0 +1,16 @@
+{
+  "name": "uri-gage-cost-calculator-tests",
+  "private": true,
+  "type": "module",
+  "description": "우리 가게 원가 계산기 검산·자동 테스트 (배포에는 필요 없음)",
+  "scripts": {
+    "test": "node calc.test.mjs && node db.test.mjs && node e2e.test.mjs",
+    "test:calc": "node calc.test.mjs",
+    "test:db": "node db.test.mjs",
+    "test:e2e": "node e2e.test.mjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1",
+    "playwright-core": "1.65.2"
+  }
+}

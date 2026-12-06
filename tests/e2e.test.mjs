@@ -1,0 +1,660 @@
+// 브라우저 시연·계정 테스트 (Chrome + playwright-core)
+// - 폴더를 GitHub Pages처럼 /last-dance/ 하위 경로로 띄우고 실제 index.html을 조작합니다.
+// - 계정 기능은 가짜 Supabase 클라이언트 → PGlite(실제 schema.sql)로 연결해 RLS·집계 함수를 그대로 탑니다.
+// - 마지막에 jsDelivr의 실제 supabase-js(SRI 무결성 검사 포함)를 불러와 카카오 로그인 요청 주소를 확인합니다.
+// 실행: node e2e.test.mjs   (Chrome 경로가 다르면 CHROME_PATH 환경 변수로 지정)
+import http from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+import { createSupabaseSim } from './lib/supabase-sim.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(here, '..');
+const CHROME = process.env.CHROME_PATH || [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome'
+].find(p => existsSync(p));
+const SUB = '/last-dance/';
+const MOCK_URL = 'https://mock-project.supabase.test';
+
+/* ---------- 결과 기록 ---------- */
+let pass = 0, fail = 0;
+const failures = [];
+function match(actual, expected) {
+  if (expected instanceof RegExp) return expected.test(String(actual ?? ''));
+  return JSON.stringify(actual) === JSON.stringify(expected);
+}
+function check(name, actual, expected) {
+  if (match(actual, expected)) { pass++; console.log(`  ✔ ${name}${typeof actual === 'string' && actual.length < 80 ? ' → ' + actual : ''}`); }
+  else { fail++; failures.push(name); console.log(`  ✘ ${name}: 기대 ${expected instanceof RegExp ? expected : JSON.stringify(expected)}, 실제 ${JSON.stringify(actual)}`); }
+}
+function section(t) { console.log(`\n■ ${t}`); }
+async function textOf(page, sel) {
+  try { return ((await page.locator(sel).first().textContent({ timeout: 1500 })) || '').replace(/\s+/g, ' ').trim(); } catch { return null; }
+}
+async function expectText(page, sel, expected, name, timeout = 6000) {
+  const end = Date.now() + timeout;
+  let actual = null;
+  while (Date.now() < end) {
+    actual = await textOf(page, sel);
+    if (match(actual, expected)) break;
+    await page.waitForTimeout(120);
+  }
+  check(name, actual, expected);
+}
+async function expectEval(page, fn, arg, expected, name, timeout = 6000) {
+  const end = Date.now() + timeout;
+  let actual = null;
+  while (Date.now() < end) {
+    try { actual = await page.evaluate(fn, arg); } catch (e) { actual = 'ERR ' + e.message; }
+    if (match(actual, expected)) break;
+    await page.waitForTimeout(120);
+  }
+  check(name, actual, expected);
+}
+async function nav(page, hash) {
+  await page.evaluate(h => { location.hash = h; }, hash);
+  await page.waitForFunction(h => location.hash === h, hash);
+  await page.waitForTimeout(50);
+}
+async function toastHas(page, re, name) { await expectText(page, '#toasts', re, name); }
+async function waitUntil(page, fn, arg, timeout = 15000) {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    try { if (await page.evaluate(fn, arg)) return true; } catch { /* 페이지 이동 중 */ }
+    await page.waitForTimeout(100);
+  }
+  throw new Error('시간 초과: ' + fn.toString().slice(0, 100));
+}
+const pageErrors = [];
+function watch(page, label) {
+  page.on('pageerror', e => pageErrors.push(`[${label}] ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error') pageErrors.push(`[${label}] console.error: ${m.text()}`); });
+  page.on('dialog', d => d.accept().catch(() => {}));
+}
+
+/* ---------- GitHub Pages처럼 하위 경로로 제공 ---------- */
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  if (u.pathname === SUB.slice(0, -1)) { res.writeHead(301, { location: SUB }); return res.end(); }
+  if (u.pathname === SUB || u.pathname === SUB + 'index.html') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(readFileSync(path.join(ROOT, 'index.html')));
+  }
+  res.writeHead(404, { 'content-type': 'text/plain' }); res.end('not found');
+});
+await new Promise(r => server.listen(0, '127.0.0.1', r));
+const ORIGIN = `http://127.0.0.1:${server.address().port}`;
+const BASE = ORIGIN + SUB;
+
+if (!CHROME) { console.log('Chrome을 찾지 못했어요. CHROME_PATH 환경 변수로 chrome.exe 경로를 알려 주세요.'); process.exit(2); }
+const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--lang=ko-KR'] });
+const ctxOpts = { viewport: { width: 390, height: 844 }, locale: 'ko-KR', deviceScaleFactor: 1 };
+
+try {
+  /* =====================================================================
+     A. 예시 가게 시연 경로 (백엔드 설정 없음)
+     ===================================================================== */
+  const demoCtx = await browser.newContext({ ...ctxOpts, permissions: ['clipboard-read', 'clipboard-write'] });
+  demoCtx.setDefaultTimeout(10000);
+  const page = await demoCtx.newPage();
+  watch(page, '예시');
+
+  section('A1. 첫 방문 안내 → 예시 가게');
+  await page.goto(BASE);
+  await expectText(page, '.onb-title', '메뉴와 재료를 입력해요', '안내 카드 1');
+  await page.getByRole('button', { name: '다음', exact: true }).click();
+  await expectText(page, '.onb-title', '한 그릇의 재료비와 원가율을 확인해요', '안내 카드 2');
+  await page.getByRole('button', { name: '다음', exact: true }).click();
+  await expectText(page, '.onb-title', '구매처를 바꾸면 한 달에 얼마를 아끼는지 확인해요', '안내 카드 3');
+  check('선택 버튼: 예시 가게 둘러보기', await page.getByRole('button', { name: '예시 가게 둘러보기' }).isVisible(), true);
+  check('선택 버튼: 내 가게 시작하기', await page.getByRole('button', { name: '내 가게 시작하기' }).isVisible(), true);
+  check('본문 글자 크기 18px', await page.evaluate(() => getComputedStyle(document.body).fontSize), '18px');
+  check('주요 버튼 높이 52px 이상', (await page.getByRole('button', { name: '예시 가게 둘러보기' }).boundingBox()).height >= 52, true);
+  await page.getByRole('button', { name: '예시 가게 둘러보기' }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
+  check('로그인 없이 로스카츠 상세로 바로 이동 (하위 경로 유지)', new URL(page.url()).pathname + new URL(page.url()).hash, SUB + '#/demo/menu/demo-roskatsu');
+
+  section('A2. 로스카츠 한 그릇');
+  await expectText(page, '#v-price', '8,000원', '판매가');
+  await expectText(page, '#v-cost', '4,480원', '한 그릇 재료비');
+  await expectText(page, '#v-rate', '56%', '원가율 (계산값, 고정 아님)');
+  await expectText(page, '#v-margin', '3,520원', '재료비를 빼고 남는 금액');
+  await expectText(page, '#rate-sentence', '100원 팔면 약 56원이 재료비예요', '원가율 문장');
+  check('남는 금액 옆 안내', await textOf(page, '.tile-note'), '여기서 월세와 인건비 등을 더 지출해요');
+  check('시연용 예시 표시', await textOf(page, '.notice-warn'), /공개 시세 추정 약 56%를 설명하는 시연용 예시/);
+  const lineVals = await page.$$eval('[data-line-cost]', els => els.map(e => Number(e.firstChild.textContent.replace(/[^0-9.]/g, ''))));
+  check('재료별 금액 11줄', lineVals.length, 11);
+  check('재료별 금액을 모두 더하면 4,480원', lineVals.reduce((a, b) => a + b, 0), 4480);
+  await expectText(page, '#v-sum', '4,480원', '합계 줄');
+  check('등심 150g → 1,800원', (await textOf(page, '[data-line-cost="d-loin"]')).startsWith('1,800원'), true);
+  check('도넛 차트 + 숫자 범례', await page.locator('svg.donut[role="img"]').count() === 1 && /재료비\s*4,480원/.test(await textOf(page, '.legend')), true);
+  await expectText(page, '#cmp-sentence', '내 목표 35%보다 21%p 높아요', '목표 비교(기본 35%)');
+  check('상태 배지에 글자 표시(색만이 아님)', await textOf(page, '#cmp-body .badge-higher'), /높아요/);
+
+  section('A3. 판매가 바꾸면 원가율·문장 다시 계산');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await page.fill('#pf-price', '10000');
+  await expectText(page, '#pf-preview', /원가율 44\.8%/, '시트 안 미리보기');
+  await page.getByRole('button', { name: '바꾸기', exact: true }).click();
+  await expectText(page, '#v-rate', '44.8%', '10,000원 → 원가율 44.8%');
+  await expectText(page, '#v-margin', '5,520원', '10,000원 → 남는 금액 5,520원');
+  await expectText(page, '#rate-sentence', '100원 팔면 약 45원이 재료비예요', '문장도 다시 계산');
+  await page.reload();
+  await expectText(page, '#v-price', '10,000원', '새로고침해도 예시 수정값 유지(이 기기 저장)');
+  check('하위 경로에서 새로고침 후 같은 화면', new URL(page.url()).pathname + new URL(page.url()).hash, SUB + '#/demo/menu/demo-roskatsu');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await page.fill('#pf-price', '8000');
+  await page.getByRole('button', { name: '바꾸기', exact: true }).click();
+  await expectText(page, '#v-rate', '56%', '8,000원으로 되돌림');
+
+  section('A4. 다른 가게 평균과 비교 (시연용 가상 자료)');
+  await page.click('#peer-switch');
+  await expectText(page, '#cmp-sentence', '다른 가게 돈카츠류 평균 50%보다 6%p 높아요', '소분류 비교 문장');
+  await expectText(page, '#cmp-body .badge-info', '다른 가게 3곳 평균과 비교', '가게 수 표시(여러 곳)');
+  check('시연용 가상 자료라고 표시', await textOf(page, '#cmp-body'), /시연용 가상 비교 자료/);
+  await page.getByRole('button', { name: '일식 전체로 비교하기' }).click();
+  await expectText(page, '#cmp-sentence', '다른 가게 일식 전체 평균 47.5%보다 8.5%p 높아요', '대분류로 넓힌 문장');
+  await page.selectOption('#menu-switch', 'demo-udon');
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-udon');
+  await expectText(page, '#cmp-body', /아직 비교할 가게가 없어요/, '0곳: 아직 비교할 가게가 없어요');
+  check('0곳일 때 넓히기 버튼', await page.getByRole('button', { name: '일식 전체로 비교하기' }).isVisible(), true);
+  await page.getByRole('button', { name: '일식 전체로 비교하기' }).click();
+  await expectText(page, '#cmp-sentence', '다른 가게 일식 전체 평균 47.5%보다 17%p 낮아요', '미니 우동 30.5% → 일식 전체와 비교');
+  check('낮음 배지', await textOf(page, '#cmp-body .badge-lower'), /낮아요/);
+  await page.selectOption('#menu-switch', 'demo-naengmyeon');
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-naengmyeon');
+  await expectText(page, '#cmp-body .badge-info', '다른 가게 1곳과 비교', '1곳 표시');
+  await expectText(page, '#cmp-sentence', '다른 가게 냉면류 원가율 28%보다 1.9%p 낮아요', '1곳이면 그 가게 원가율로 비교');
+  await page.click('#peer-switch');
+  await expectText(page, '#cmp-sentence', '내 목표 35%보다 8.9%p 낮아요', '스위치 끄면 다시 목표와 비교');
+
+  section('A5. 메뉴 비교 막대 차트');
+  await nav(page, '#/demo/compare');
+  await expectText(page, '#ch-rate', '원가율 (%)', '원가율 막대 차트');
+  check('원가율 막대 4개(완성 메뉴 전부)', await page.locator('section[aria-labelledby="ch-rate"] .bar-row').count(), 4);
+  check('남는 금액 막대 4개', await page.locator('section[aria-labelledby="ch-margin"] .bar-row').count(), 4);
+  check('막대 옆 실제 숫자(로스카츠 56%)', await textOf(page, 'section[aria-labelledby="ch-rate"] .bar-row:has-text("로스카츠") .bar-val'), '56%');
+  check('막대 옆 실제 숫자(로스카츠 3,520원)', await textOf(page, 'section[aria-labelledby="ch-margin"] .bar-row:has-text("로스카츠") .bar-val'), '3,520원');
+
+  await nav(page, '#/demo/bep');
+  await expectText(page, '#bep-daily', '36그릇', '(시연 기본값) 구매처 바꾸기 전 하루 36그릇');
+  await expectText(page, '#bep-monthly', '1,060그릇', '(시연 기본값) 한 달 1,060그릇');
+
+  section('A6. 구매처 가격 비교: 등심');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await page.getByRole('link', { name: '돼지 등심 구매처 가격 비교 ›' }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/vendor/d-loin');
+  const enc = encodeURIComponent('돼지 등심');
+  check('식봄 검색 주소', await page.getAttribute('[data-mall-link="sikbom"]', 'href'), 'https://www.foodspring.co.kr/search/all?key=' + enc);
+  check('쿠팡 검색 주소', await page.getAttribute('[data-mall-link="coupang"]', 'href'), 'https://www.coupang.com/np/search?q=' + enc);
+  check('네이버쇼핑 검색 주소', await page.getAttribute('[data-mall-link="naver"]', 'href'), 'https://search.shopping.naver.com/search/all?query=' + enc);
+  check('새 창으로 열림', await page.getAttribute('[data-mall-link="sikbom"]', 'target'), '_blank');
+  await page.fill('#kw-input', '돼지 목살');
+  check('검색어 바꾸면 주소도 바뀜', await page.getAttribute('[data-mall-link="sikbom"]', 'href'), 'https://www.foodspring.co.kr/search/all?key=' + encodeURIComponent('돼지 목살'));
+  await page.fill('#kw-input', '돼지 등심');
+  await page.locator('main button[data-act="copy-keyword"]').last().click();
+  await toastHas(page, /검색어를 복사했어요/, '검색어 복사 안내');
+  check('클립보드에 검색어', await page.evaluate(() => navigator.clipboard.readText()), '돼지 등심');
+  const q1 = page.locator('.quote-item', { hasText: '예시 식자재몰' });
+  check('100g당 가격 정규화(1kg 10,000원)', await q1.locator('.qp-val').textContent().then(t => /100g당 1,000원/.test(t)), true);
+  check('‘등록한 가격 중 최저’ 표시', await q1.locator('.qp-val').textContent().then(t => /등록한 가격 중 최저/.test(t) && /배송비 제외/.test(t)), true);
+  check('2kg 23,000원 → 100g당 1,150원', await page.locator('.quote-item', { hasText: '예시 정육점' }).locator('.qp-val').textContent().then(t => /100g당 1,150원/.test(t) && !/최저/.test(t)), true);
+  await page.locator('label:has(#q-dq-1)').click();
+  await expectText(page, '#v-saving', '월 75,000원 절약', '미리보기: 월 75,000원 절약');
+  check('미리보기: 한 그릇 등심 1,800원 → 1,500원', await textOf(page, '#quote-preview'), /한 그릇 돼지 등심 비용 1,800원 → 1,500원/);
+  check('미리보기 중에는 재료 가격 그대로(12,000원)', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(i => i.id === 'd-loin').price), 12000);
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  check('미리보기 중 메뉴 상세의 등심은 1,800원 그대로', (await textOf(page, '[data-line-cost="d-loin"]')).startsWith('1,800원'), true);
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#/demo/vendor/d-loin');
+  await page.locator('label:has(#q-dq-2)').click();
+  await expectText(page, '#v-saving', '월 18,750원 절약', '다른 후보(2kg 23,000원) → 월 18,750원');
+  await page.locator('label:has(#q-dq-1)').click();
+  await expectText(page, '#v-saving', '월 75,000원 절약', '다시 1kg 10,000원 선택');
+  await page.getByRole('button', { name: '새 가격 적용' }).click();
+  await toastHas(page, /로스카츠의 돼지 등심 비용 1,800원 → 1,500원/, '적용 안내');
+  await expectText(page, 'section[aria-labelledby="cur-h"]', /100g당 1,000원\s*추정가/, '적용 후 지금 가격 100g당 1,000원 · 추정가 유지');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  check('적용 후 등심 1,500원', (await textOf(page, '[data-line-cost="d-loin"]')).startsWith('1,500원'), true);
+  await expectText(page, '#v-cost', '4,180원', '적용 후 한 그릇 재료비 4,180원');
+  await expectText(page, '#v-rate', '52.3%', '적용 후 원가율 52.3%');
+  await nav(page, '#/demo/bep');
+  await expectText(page, '#bep-daily', '33그릇', '적용 후 손익분기점 하루 33그릇');
+
+  section('A7. 판매량 일부만 있을 때·비쌀 때·판매량 없을 때');
+  async function addQuote(ingId, vendor, size, count, price) {
+    await nav(page, '#/demo/vendor/' + ingId);
+    await page.getByRole('button', { name: '가격 기록하기' }).click();
+    await page.selectOption('#qf-vendor', vendor);
+    await page.fill('#qf-size', String(size));
+    await page.fill('#qf-count', String(count));
+    await page.fill('#qf-price', String(price));
+    await page.locator('#quote-form button[type="submit"]').click();
+    await page.waitForSelector('#quote-preview');
+  }
+  await addQuote('d-egg', '쿠팡', 30, 1, 7500);
+  await expectText(page, '#v-saving', '월 24,500원 절약', '계란 30개 7,500원 → 월 24,500원');
+  check('판매량 있는 메뉴만 합산했다고 표시', await textOf(page, '#quote-preview'), /판매량을 입력한 로스카츠, 히레카츠만 합계에 넣었어요\. 판매량 입력 필요: 물냉면/);
+  await addQuote('d-tender', '정육점·도매 거래처', 1, 1, 15000);
+  await expectText(page, '#v-saving', '월 33,600원 증가', '더 비싼 후보 → 월 33,600원 증가');
+  await addQuote('d-noodle', '식봄', 2, 1, 5000);
+  await expectText(page, '#v-saving', '판매량 입력 필요', '판매량 모르면 ‘판매량 입력 필요’');
+  await page.locator('#quote-preview [data-act="goto-sales"]').click();
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-naengmyeon');
+  await expectEval(page, () => document.activeElement && document.activeElement.id, null, 'sales-input', '판매량 칸으로 바로 이동');
+  await page.fill('#sales-input', '300');
+  await expectText(page, '#sales-result', '월 300그릇', '월 판매량 입력');
+  await page.locator('label:has(input[name="salesMode"][value="daily"])').click();
+  await page.fill('#sales-input', '12');
+  await expectText(page, '#sales-result', '하루 12그릇 × 영업일 30일 = 월 360그릇', '하루 판매량 × 영업일');
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#/demo/vendor/d-noodle');
+  await expectText(page, '#v-saving', '월 36,000원 절약', '냉면 사리 (3−2.5)원 × 200g × 360그릇');
+
+  section('A8. 공유 재료 삭제 전 영향 메뉴 안내');
+  await nav(page, '#/demo/ingredients');
+  await page.getByRole('button', { name: '계란 삭제' }).click();
+  await expectText(page, '.sheet', /이 재료를 쓰는 메뉴 3개/, '영향 메뉴 수');
+  check('영향 메뉴 이름', await textOf(page, '.sheet'), /로스카츠.*히레카츠.*물냉면/);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('Esc로 닫으면 삭제 안 됨', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.some(i => i.id === 'd-egg')), true);
+
+  section('A9. 손익분기점 (한 메뉴): 고정비 300만 원, 남는 금액 5,000원, 25일');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await page.fill('#pf-price', '9180');
+  await page.getByRole('button', { name: '바꾸기', exact: true }).click();
+  await expectText(page, '#v-margin', '5,000원', '로스카츠 남는 금액 5,000원 (9,180 − 4,180)');
+  await nav(page, '#/demo/menu/demo-naengmyeon');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await page.fill('#pf-price', '5350');
+  await page.getByRole('button', { name: '바꾸기', exact: true }).click();
+  await expectText(page, '#v-margin', '3,000원', '물냉면 남는 금액 3,000원 (5,350 − 2,350)');
+  await nav(page, '#/demo/bep');
+  await expectText(page, 'h1', '하루에 몇 그릇 팔아야 본전일까요?', '손익분기점 제목');
+  await page.fill('#fc-fc-rent', '3000000');
+  for (const id of ['fc-power', 'fc-water', 'fc-labor', 'fc-etc']) await page.fill('#fc-' + id, '');
+  await expectText(page, '#fixed-total', /3,000,000원.*300만 원/, '고정비 합계 300만 원');
+  await page.fill('#days-input', '25');
+  await page.selectOption('#bep-menu', 'demo-roskatsu');
+  await expectText(page, '#bep-monthly', '600그릇', '한 달 600그릇');
+  await expectText(page, '#bep-daily', '24그릇', '하루 24그릇');
+  check('결과 기준 표시', await textOf(page, '#bep-result .badge-info'), '입력한 재료비와 고정비 기준');
+  await page.fill('#days-input', '32');
+  await expectText(page, '#bep-result', /1~31일 사이로 적으면 계산해요/, '영업일 32 → 오류 안내');
+  check('입력 칸 오류 메시지', await textOf(page, '#err-days-input'), '영업일수는 1~31 사이의 정수로 적어 주세요');
+  await page.fill('#days-input', '25');
+  await expectText(page, '#bep-daily', '24그릇', '25일로 되돌림');
+
+  section('A10. 손익분기점 (여러 메뉴 6:4)');
+  await page.getByRole('button', { name: '여러 메뉴로 계산하기' }).click();
+  await page.fill('#ratio-text', '1:1');
+  await page.getByRole('button', { name: '적용', exact: true }).click();
+  await expectText(page, '#bep-margin-value', '4,000원', '1:1 → 평균 4,000원');
+  await page.fill('#ratio-text', '6:4');
+  await page.getByRole('button', { name: '적용', exact: true }).click();
+  await expectText(page, '#bep-margin-value', '4,200원', '6:4 → 평균 남는 금액 4,200원');
+  await expectText(page, '#bep-monthly', '715그릇', '한 달 715그릇');
+  await expectText(page, '#bep-daily', '29그릇', '하루 29그릇');
+  check('비율 합으로 나눈 비중 60%', await textOf(page, '#share-demo-roskatsu'), '60%');
+  await page.reload();
+  await expectText(page, '#bep-daily', '29그릇', '새로고침 후에도 유지');
+
+  section('A11. 남는 금액 0원 이하이면 이유 설명');
+  await page.getByRole('button', { name: '대표 메뉴 하나로 계산하기' }).click();
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await page.fill('#pf-price', '4000');
+  await page.getByRole('button', { name: '바꾸기', exact: true }).click();
+  await expectText(page, '#v-margin', '−180원', '음수 남는 금액도 그대로 표시');
+  await expectText(page, '#v-rate', '104.5%', '100% 넘는 원가율도 그대로 표시');
+  await expectText(page, '#rate-sentence', /지금은 팔수록 손해예요/, '손해 문장');
+  await nav(page, '#/demo/bep');
+  await expectText(page, '#bep-result', /지금 조건에서는 고정비를 채울 수 없어요.*180원 더 들어요/, '고정비를 못 채우는 이유');
+
+  section('A12. 홈 · 전광판 · 예시 초기화');
+  await nav(page, '#/demo/home');
+  for (const t of ['메뉴 원가', '메뉴 비교', '구매처 가격 비교', '손익분기점']) check('홈 카드: ' + t, await page.locator('.home-card .hc-title', { hasText: t }).count() >= 1, true);
+  const tip1 = await textOf(page, '#ticker-text');
+  check('전광판 팁 표시', (tip1 || '').length > 5, true);
+  await page.click('#tick-pause');
+  check('멈춤 버튼', await page.getAttribute('#tick-pause', 'aria-pressed'), 'true');
+  await page.getByRole('button', { name: '다음 팁' }).click();
+  check('다음 팁으로 넘김', (await textOf(page, '#ticker-text')) !== tip1, true);
+  check('전광판 간격 15~20초', /var TICK_MS = (1[5-9]|20)000;/.test(readFileSync(path.join(ROOT, 'index.html'), 'utf8')), true);
+  await nav(page, '#/demo/settings');
+  await page.getByRole('button', { name: '예시 가게 처음 상태로 되돌리기' }).click();
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await expectText(page, '#v-cost', '4,480원', '예시 초기화 → 4,480원');
+
+  section('A13. 휴대폰 폭(360px) 가로 스크롤 없음 · 다크 모드');
+  await page.setViewportSize({ width: 360, height: 740 });
+  const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home'];
+  const overflow = [];
+  for (const h of routes) {
+    await nav(page, h);
+    if (h === '#/demo/vendor/d-loin') await page.locator('label:has(#q-dq-1)').click();
+    if (h === '#/demo/bep') await page.getByRole('button', { name: '여러 메뉴로 계산하기' }).click();
+    await page.waitForTimeout(150);
+    const w = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+    if (w.sw > w.cw) overflow.push(`${h} (${w.sw}>${w.cw})`);
+  }
+  check('12개 화면 모두 가로 스크롤 없음', overflow, []);
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  section('A14. 로그인 미설정 안내');
+  await nav(page, '#/my/home');
+  await expectText(page, '#main', /카카오 로그인이 아직 설정되지 않았어요/, '미설정 안내');
+  check('예시 가게 버튼 제공', await page.getByRole('button', { name: '예시 가게 둘러보기' }).isVisible(), true);
+  check('카카오 버튼 숨김', await page.getByRole('button', { name: '카카오로 시작하기' }).count(), 0);
+  await demoCtx.close();
+
+  const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
+  const dp = await darkCtx.newPage();
+  watch(dp, '다크');
+  await dp.goto(BASE + '#/demo/menu/demo-roskatsu');
+  const bg = await dp.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  const lum = bg.match(/\d+/g).slice(0, 3).map(Number).reduce((a, b) => a + b, 0) / 3;
+  check('휴대폰이 다크 모드면 어두운 배경', lum < 60, true);
+  await darkCtx.close();
+
+  /* =====================================================================
+     B. 내 가게 (카카오 로그인 흉내 + 실제 schema.sql)
+     ===================================================================== */
+  const sim = await createSupabaseSim(path.join(ROOT, 'supabase', 'schema.sql'));
+  const U1 = '11111111-1111-4111-8111-111111111111';
+  const U2 = '22222222-2222-4222-8222-222222222222';
+  let kakaoEnabled = true;
+  function mockInit(cfg) {
+    window.__LW_CONFIG__ = { SUPABASE_URL: cfg.url, SUPABASE_ANON_KEY: cfg.key };
+    window.__LW_SUPABASE_FACTORY__ = function (url, key, opts) {
+      var storageKey = (opts && opts.auth && opts.auth.storageKey) || 'sb-auth';
+      var listeners = [];
+      function readSession() { try { return JSON.parse(localStorage.getItem(storageKey)); } catch (e) { return null; } }
+      function uidNow() { var s = readSession(); return s && s.user ? s.user.id : null; }
+      var auth = {
+        getSession: function () {
+          var code = new URLSearchParams(location.search).get('code');
+          if (code) {
+            return window.__lwMock({ kind: 'login', uid: code }).then(function () {
+              var s = { access_token: 'mock-' + code, user: { id: code, user_metadata: { name: '테스트 사장님' } } };
+              localStorage.setItem(storageKey, JSON.stringify(s));
+              return { data: { session: s }, error: null };
+            });
+          }
+          return Promise.resolve({ data: { session: readSession() }, error: null });
+        },
+        onAuthStateChange: function (cb) { listeners.push(cb); return { data: { subscription: { unsubscribe: function () {} } } }; },
+        signInWithOAuth: function (o) {
+          sessionStorage.setItem('mock-last-oauth', JSON.stringify({ provider: o.provider, redirectTo: o.options && o.options.redirectTo }));
+          var uid = localStorage.getItem('mock-next-user');
+          setTimeout(function () { location.assign(o.options.redirectTo + '?code=' + encodeURIComponent(uid)); }, 30);
+          return Promise.resolve({ data: { provider: o.provider }, error: null });
+        },
+        signOut: function () {
+          localStorage.removeItem(storageKey);
+          listeners.forEach(function (cb) { cb('SIGNED_OUT', null); });
+          return Promise.resolve({ error: null });
+        }
+      };
+      function from(table) {
+        var q = { table: table, filters: [] };
+        function run() {
+          if (q.kind !== 'select' && localStorage.getItem('mock-fail-save')) return Promise.resolve({ data: null, error: { message: 'mock network error' } });
+          return window.__lwMock({ kind: 'query', token: uidNow(), q: q });
+        }
+        var b = {
+          select: function (c) { if (!q.kind) q.kind = 'select'; q.cols = c; return b; },
+          insert: function (v) { q.kind = 'insert'; q.values = v; return b; },
+          update: function (v) { q.kind = 'update'; q.values = v; return b; },
+          eq: function (c, v) { q.filters.push([c, v]); return b; },
+          maybeSingle: function () { q.single = 'maybe'; return run(); },
+          single: function () { q.single = 'single'; return run(); },
+          then: function (a, r) { return run().then(a, r); }
+        };
+        return b;
+      }
+      return {
+        auth: auth, from: from,
+        rpc: function (fn, args) {
+          if (localStorage.getItem('mock-fail-rpc')) return Promise.resolve({ data: null, error: { message: 'mock network error' } });
+          return window.__lwMock({ kind: 'rpc', token: uidNow(), fn: fn, args: args });
+        }
+      };
+    };
+  }
+  const authorizeHits = [];
+  async function supabaseRoute(route) {
+    const req = route.request();
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+    const u = new URL(req.url());
+    if (u.pathname === '/auth/v1/settings') return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: JSON.stringify({ external: { kakao: kakaoEnabled, email: true } }) });
+    if (u.pathname === '/auth/v1/authorize') { authorizeHits.push(u.toString()); return route.fulfill({ status: 200, headers: { 'content-type': 'text/html; charset=utf-8' }, body: '<!doctype html><title>kakao</title><p>mock kakao</p>' }); }
+    return route.fulfill({ status: 404, headers: cors, body: '{}' });
+  }
+  async function deviceContext(label) {
+    const c = await browser.newContext(ctxOpts);
+    c.setDefaultTimeout(10000);
+    await c.exposeFunction('__lwMock', req => sim.handle(req));
+    await c.addInitScript(mockInit, { url: MOCK_URL, key: 'sb_publishable_mock' });
+    await c.route(MOCK_URL + '/**', supabaseRoute);
+    const p = await c.newPage();
+    watch(p, label);
+    return { c, p };
+  }
+  async function kakaoLogin(p, uid) {
+    await p.evaluate(u => localStorage.setItem('mock-next-user', u), uid);
+    const btn = p.getByRole('button', { name: '카카오로 시작하기' });
+    await btn.waitFor();
+    await p.waitForFunction(() => { const b = document.querySelector('[data-act="kakao-login"]'); return b && !b.disabled; });
+    await btn.click();
+    await waitUntil(p, () => location.search === '' && /^#\/my\//.test(location.hash) && !!document.querySelector('#main') && !document.querySelector('.spinner'));
+  }
+  async function waitSaved(p, name) { await expectText(p, '[data-save-chip]', '저장됨 ✓', name || '자동 저장됨', 8000); }
+  async function newMenu(p, o) {
+    await nav(p, '#/my/menu/new');
+    await p.fill('#mf-name', o.name);
+    await p.fill('#mf-price', String(o.price));
+    await p.selectOption('#mf-major', o.major);
+    await p.selectOption('#mf-minor', o.minor);
+    await p.click('#add-line-btn');
+    await p.waitForSelector('#line-form');
+    if (o.pick) {
+      await p.locator('.pick-item', { hasText: o.pick }).click();
+    } else {
+      const tabNew = p.locator('label:has(input[name="lineTab"][value="new"])');
+      if (await tabNew.count()) await tabNew.click();
+      await p.fill('#if-name', o.ing.name);
+      await p.fill('#if-size', String(o.ing.size));
+      await p.selectOption('#if-unit', o.ing.unit);
+      await p.fill('#if-count', String(o.ing.count || 1));
+      await p.fill('#if-price', String(o.ing.price));
+    }
+    await p.fill('#lf-qty', String(o.qty));
+    await p.selectOption('#lf-unit', o.useUnit);
+    await p.getByRole('button', { name: '이 메뉴에 넣기' }).click();
+    await p.waitForFunction(() => !document.querySelector('.sheet'));
+    await p.getByRole('button', { name: '메뉴 저장하기' }).click();
+    await p.waitForFunction(() => /^#\/my\/menu\/[^/]+$/.test(location.hash));
+  }
+
+  section('B1. 카카오 로그인 (기기 1, 계정 U1)');
+  const d1 = await deviceContext('기기1');
+  const p1 = d1.p;
+  await p1.goto(BASE);
+  await p1.getByRole('button', { name: '건너뛰기' }).click();
+  await p1.getByRole('button', { name: '내 가게 시작하기' }).click();
+  await expectText(p1, 'h1', '카카오로 시작하면 어느 휴대폰에서든 내 가게를 불러와요', '로그인 화면');
+  await kakaoLogin(p1, U1);
+  const oauth = await p1.evaluate(() => JSON.parse(sessionStorage.getItem('mock-last-oauth')));
+  check('카카오 공급자로 로그인 요청', oauth.provider, 'kakao');
+  check('돌아올 주소 = GitHub Pages 하위 경로', oauth.redirectTo, BASE);
+  check('로그인 후 ?code 지우고 내 가게 홈으로', new URL(p1.url()).search + new URL(p1.url()).hash, '#/my/home');
+  await expectText(p1, '#main', /첫 메뉴를 등록해 볼까요\?/, '빈 가게 안내');
+
+  section('B2. 메뉴·재료 입력 (같은 화면) · 재료 재사용 · 단위 제한');
+  await nav(p1, '#/my/menu/new');
+  await p1.click('#add-line-btn');
+  await p1.selectOption('#if-unit', 'L');
+  check('산 양이 L이면 쓰는 양은 mL·L만', await p1.$$eval('#lf-unit option', os => os.map(o => o.value)), ['mL', 'L']);
+  await p1.selectOption('#if-unit', '개');
+  check('산 양이 개면 쓰는 양은 개만', await p1.$$eval('#lf-unit option', os => os.map(o => o.value)), ['개']);
+  await p1.keyboard.press('Escape');
+  await p1.waitForFunction(() => !document.querySelector('.sheet'));
+  await p1.getByRole('button', { name: '메뉴 저장하기' }).click();
+  check('빈 칸 저장 → 입력 오류 메시지', await textOf(p1, '#e-name'), '메뉴 이름을 적어 주세요');
+  await p1.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
+  await nav(p1, '#/my/menus');
+  await newMenu(p1, { name: '로스카츠', price: 8000, major: '일식', minor: '돈카츠류', ing: { name: '돼지 등심', size: 1, unit: 'kg', price: 12000 }, qty: 150, useUnit: 'g' });
+  await expectText(p1, '#v-cost', '1,800원', '내 로스카츠 재료비 1,800원');
+  await expectText(p1, '#v-rate', '22.5%', '내 로스카츠 원가율 22.5%');
+  await p1.fill('#sales-input', '250');
+  await newMenu(p1, { name: '히레카츠', price: 9000, major: '일식', minor: '돈카츠류', pick: '돼지 등심', qty: 140, useUnit: 'g' });
+  await expectText(p1, '#v-cost', '1,680원', '등록한 재료 다시 쓰기 → 1,680원');
+  await nav(p1, '#/my/ingredients');
+  check('공유 재료: 쓰는 메뉴 2개', await textOf(p1, '.list-item:has-text("돼지 등심")'), /쓰는 메뉴: 로스카츠, 히레카츠/);
+  await waitSaved(p1, '계정에 자동 저장 (저장됨 ✓)');
+  const row1 = (await sim.admin('select app_state from public.stores where owner_id = $1', [U1]))[0];
+  check('DB에 메뉴 2개·재료 1개 저장', [row1.app_state.menus.length, row1.app_state.ingredients.length], [2, 1]);
+
+  section('B3. 다른 기기에서 같은 계정으로 복원');
+  const d2 = await deviceContext('기기2');
+  const p2 = d2.p;
+  await p2.goto(BASE + '#/my/home');
+  await kakaoLogin(p2, U1);
+  await nav(p2, '#/my/menus');
+  await expectText(p2, '#main', /로스카츠.*22\.5%.*히레카츠/, '기기 2에서 메뉴 그대로 불러옴');
+  await nav(p2, '#/my/menu/' + row1.app_state.menus[0].id);
+  check('판매량도 복원', await p2.inputValue('#sales-input'), '250');
+  await nav(p2, '#/my/settings');
+  await p2.fill('#store-name', '행복 돈카츠');
+  await waitSaved(p2, '기기 2에서 가게 이름 저장');
+  await nav(p1, '#/my/home');
+  await p1.waitForTimeout(700);
+  await p1.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expectText(p1, '#main h1', '행복 돈카츠', '기기 1로 돌아오면 바뀐 내용 불러옴');
+
+  section('B4. 로그아웃 → 화면·기기에서 가게 정보 지움 → 다른 계정(U2)');
+  await p2.getByRole('button', { name: '로그아웃' }).click();
+  await p2.waitForFunction(() => location.hash === '#/welcome');
+  await toastHas(p2, /로그아웃했어요/, '로그아웃 안내');
+  check('기기에 남은 가게 캐시·로그인 정보 없음', await p2.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('lw.acct') || k.startsWith('lw-auth'))), []);
+  await p2.goBack();
+  await p2.waitForTimeout(300);
+  check('뒤로 가기 해도 이전 가게 정보 안 보임', /로스카츠|히레카츠|행복 돈카츠/.test(await textOf(p2, '#app')), false);
+  await nav(p2, '#/my/home');
+  await kakaoLogin(p2, U2);
+  await expectText(p2, '#main', /첫 메뉴를 등록해 볼까요\?/, 'U2는 빈 가게');
+  check('U2 화면에 U1 데이터 없음', /로스카츠|히레카츠|행복 돈카츠/.test(await textOf(p2, '#app')), false);
+  const peek = await p2.evaluate(uid => window.__lwMock({ kind: 'query', token: window.__LW_DEBUG__.Account.uid, q: { table: 'stores', kind: 'select', cols: 'id, app_state', filters: [['owner_id', uid]], single: 'maybe' } }), U1);
+  check('U2가 U1 가게를 직접 조회해도 RLS로 빈 결과', peek.data, null);
+  await newMenu(p2, { name: '치즈카츠', price: 10000, major: '일식', minor: '돈카츠류', ing: { name: '치즈카츠 세트', size: 1, unit: '개', price: 4000 }, qty: 1, useUnit: '개' });
+  await expectText(p2, '#v-rate', '40%', 'U2 치즈카츠 원가율 40%');
+  const u2MenuHash = await p2.evaluate(() => location.hash);
+
+  section('B5. 다른 가게 평균 (실제 집계 함수) · 동의 · 철회');
+  await p2.click('#peer-switch');
+  await expectText(p2, '#cmp-body', /아직 비교할 가게가 없어요/, 'U1 미동의 → 0곳');
+  await p2.getByRole('button', { name: '일식 전체로 비교하기' }).click();
+  await expectText(p2, '#cmp-body', /아직 비교할 가게가 없어요[\s\S]*돈카츠류만 비교하기/, '대분류도 0곳');
+  check('동의 기본값 꺼짐', (await sim.admin('select share_consent from public.stores where owner_id = $1', [U1]))[0].share_consent, false);
+  await nav(p1, '#/my/settings');
+  check('동의 스위치 꺼짐 표시', await p1.getAttribute('#consent-switch', 'aria-checked'), 'false');
+  await p1.click('#consent-switch');
+  await expectText(p1, '.sheet', /1곳뿐이면, 그 가게의 해당 분류 원가율이 그대로 비교값으로/, '동의 화면: 1곳일 때 설명');
+  check('동의 화면: 보이지 않는 것 안내', await textOf(p1, '.sheet'), /가게 이름, 메뉴 레시피, 재료별 구매가/);
+  await p1.getByRole('button', { name: '동의하기' }).click();
+  await expectEval(p1, () => document.querySelector('#consent-switch') && document.querySelector('#consent-switch').getAttribute('aria-checked'), null, 'true', '동의 켬');
+  check('DB 동의 저장', (await sim.admin('select share_consent from public.stores where owner_id = $1', [U1]))[0].share_consent, true);
+  await p2.reload();
+  await expectText(p2, '#cmp-body .badge-info', '다른 가게 1곳과 비교', 'U1 동의 후 U2: 1곳');
+  // U1 = (22.5 + 18.666…) / 2 = 20.583…  → 40 − 20.58 = 19.4%p
+  await expectText(p2, '#cmp-sentence', '다른 가게 돈카츠류 원가율 20.6%보다 19.4%p 높아요', '가게 안 메뉴는 평균 후 비교');
+  check('다른 가게 이름·레시피 노출 없음', /행복 돈카츠|로스카츠|히레카츠|돼지 등심/.test(await textOf(p2, '#app')), false);
+  await nav(p2, '#/my/settings');
+  await p2.click('#consent-switch');
+  await p2.getByRole('button', { name: '동의하기' }).click();
+  await expectEval(p2, () => document.querySelector('#consent-switch').getAttribute('aria-checked'), null, 'true', 'U2도 동의');
+  await nav(p1, '#/my/menu/' + row1.app_state.menus[0].id);
+  await p1.click('#peer-switch');
+  await expectText(p1, '#cmp-sentence', '다른 가게 돈카츠류 원가율 40%보다 17.5%p 낮아요', 'U1은 자기 가게 빼고 U2와 비교');
+  await nav(p2, '#/my/settings');
+  await p2.click('#consent-switch');
+  await expectEval(p2, () => document.querySelector('#consent-switch').getAttribute('aria-checked'), null, 'false', 'U2 동의 철회');
+  await p1.reload();
+  await expectText(p1, '#cmp-body', /아직 비교할 가게가 없어요/, '철회 → 다음 집계에서 빠짐');
+  await nav(p2, u2MenuHash);
+  await expectText(p2, '#cmp-body .badge-info', '다른 가게 1곳과 비교', '철회해도 평균 보기는 가능');
+
+  section('B6. 불러오기 실패와 0곳 구분 · 저장 실패 표시');
+  await p1.evaluate(() => localStorage.setItem('mock-fail-rpc', '1'));
+  await p1.reload();
+  await expectText(p1, '#cmp-body', /다른 가게 평균을 불러오지 못했어요/, '조회 실패 안내 (0곳과 다른 문구)');
+  await p1.evaluate(() => localStorage.removeItem('mock-fail-rpc'));
+  await p1.getByRole('button', { name: '다시 불러오기' }).click();
+  await expectText(p1, '#cmp-body', /아직 비교할 가게가 없어요/, '다시 불러오기 → 정상 결과');
+  await p1.evaluate(() => localStorage.setItem('mock-fail-save', '1'));
+  await p1.fill('#sales-input', '260');
+  await expectText(p1, '[data-save-chip]', '저장 실패 · 다시 시도', '저장 실패 표시', 8000);
+  await p1.evaluate(() => localStorage.removeItem('mock-fail-save'));
+  await p1.click('[data-save-chip]');
+  await waitSaved(p1, '다시 시도 → 저장됨');
+  check('DB에 260 저장', (await sim.admin(`select app_state->'menus'->0->>'monthlySales' as v from public.stores where owner_id = $1`, [U1]))[0].v, '260');
+  await p1.reload();
+  check('로그인 상태로 새로고침해도 같은 화면', new URL(p1.url()).pathname + new URL(p1.url()).hash, SUB + '#/my/menu/' + row1.app_state.menus[0].id);
+  await expectText(p1, '#v-rate', '22.5%', '새로고침 후 계정 데이터 표시');
+
+  section('B7. 카카오 공급자가 꺼져 있을 때');
+  kakaoEnabled = false;
+  const d3 = await deviceContext('기기3');
+  await d3.p.goto(BASE + '#/my/home');
+  await expectText(d3.p, '#main', /카카오 로그인이 아직 켜지지 않았어요/, 'Supabase Kakao 꺼짐 안내');
+  check('예시 가게로 안내', await d3.p.getByRole('button', { name: '예시 가게 둘러보기' }).isVisible(), true);
+  kakaoEnabled = true;
+  await d3.c.close();
+  await d1.c.close();
+  await d2.c.close();
+  await sim.close();
+
+  /* =====================================================================
+     C. 실제 supabase-js(jsDelivr + SRI) 로드와 카카오 요청 주소
+     ===================================================================== */
+  section('C. 실제 supabase-js 불러오기 (SRI 무결성 검사)');
+  const rc = await browser.newContext(ctxOpts);
+  await rc.addInitScript(u => { window.__LW_CONFIG__ = { SUPABASE_URL: u, SUPABASE_ANON_KEY: 'sb_publishable_mock' }; }, MOCK_URL);
+  await rc.route(MOCK_URL + '/**', supabaseRoute);
+  const rp = await rc.newPage();
+  watch(rp, '실제 라이브러리');
+  await rp.goto(BASE + '#/my/home');
+  await rp.waitForFunction(() => { const b = document.querySelector('[data-act="kakao-login"]'); return b && !b.disabled; }, null, { timeout: 20000 });
+  check('CDN 스크립트 integrity 속성', await rp.evaluate(() => { const s = document.querySelector('script[src*="supabase-js"]'); return !!(s && s.integrity && s.crossOrigin === 'anonymous'); }), true);
+  check('SRI 통과 후 createClient 사용 가능', await rp.evaluate(() => typeof (window.supabase && window.supabase.createClient)), 'function');
+  await rp.getByRole('button', { name: '카카오로 시작하기' }).click();
+  await rp.waitForURL(/\/auth\/v1\/authorize/, { timeout: 15000 });
+  const az = new URL(authorizeHits[authorizeHits.length - 1] || rp.url());
+  check('카카오 인증 요청: provider=kakao', az.searchParams.get('provider'), 'kakao');
+  check('카카오 인증 요청: 돌아올 주소', az.searchParams.get('redirect_to'), BASE);
+  check('카카오 인증 요청: PKCE 사용', az.searchParams.get('code_challenge_method'), /^s256$/i);
+  await rc.close();
+} catch (e) {
+  fail++;
+  failures.push('예외: ' + e.message);
+  console.log('\n  ✘ 테스트 중 예외:', e.stack || e.message);
+} finally {
+  await browser.close();
+  server.close();
+}
+
+section('페이지 오류(콘솔 error·예외)');
+check('예상하지 못한 페이지 오류 없음', pageErrors, []);
+console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
+if (failures.length) console.log('실패 항목:\n - ' + failures.join('\n - '));
+process.exit(fail ? 1 : 0);
