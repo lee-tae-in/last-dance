@@ -127,7 +127,7 @@ check('남는 금액 0 이하 → 계산 불가 사유', C.breakEven(3000000, -1
 check('영업일수 32 → 오류', C.breakEven(3000000, 5000, 32).reason, 'days');
 check('영업일수 0 → 오류', C.breakEven(3000000, 5000, 0).reason, 'days');
 const tricky = C.breakEven(1000000, 3000, 30);
-check('각각 계산 후 올림: 월 333.33→334', tricky.monthly, 334);
+check('하루 11.11→12그릇 올림, 한 달 = 12 × 30 = 360', [tricky.daily, tricky.monthly], [12, 360]);
 check('각각 계산 후 올림: 하루 11.11→12', tricky.daily, 12);
 
 /* 5. 여러 메뉴 손익분기 */
@@ -139,7 +139,7 @@ const wm = C.weightedMargin([{ margin: 5000, ratio: 6 }, { margin: 3000, ratio: 
 check('평균 남는 금액 5,000×0.6 + 3,000×0.4', wm.margin, 4200);
 check('비율 60:40도 같은 결과', C.weightedMargin([{ margin: 5000, ratio: 60 }, { margin: 3000, ratio: 40 }]).margin, 4200);
 const be2 = C.breakEven(3000000, wm.margin, 25);
-check('월 714.29 → 715', be2.monthly, 715);
+check('하루 28.57 → 29, 한 달 29 × 25 = 725', [be2.daily, be2.monthly], [29, 725]);
 check('하루 28.57 → 29', be2.daily, 29);
 
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);

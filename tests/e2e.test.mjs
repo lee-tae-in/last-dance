@@ -130,7 +130,8 @@ try {
   await expectText(page, '#v-margin', '3,520원', '재료비를 빼고 남는 금액');
   await expectText(page, '#rate-sentence', '100원 팔면 약 56원이 재료비예요', '원가율 문장');
   check('남는 금액 옆 안내', await textOf(page, '.tile-note'), '여기서 월세와 인건비 등을 더 지출해요');
-  check('시연용 예시 표시', await textOf(page, '.notice-warn'), /공개 시세 추정 약 56%를 설명하는 시연용 예시/);
+  check('시연용 예시 표시 (재료별 금액 안 작은 글씨)', await textOf(page, '#demo-ros-note'), /시연용 예시예요[\s\S]*약 56%/);
+  check('핵심 숫자가 안내 상자보다 위', await page.evaluate(() => { const t = document.querySelector('.tiles'), n = document.querySelector('#main .notice, #main .mode-banner'); return !n || !!(t.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING); }), true);
   const lineVals = await page.$$eval('[data-line-cost]', els => els.map(e => Number(e.firstChild.textContent.replace(/[^0-9.]/g, ''))));
   check('재료별 금액 11줄', lineVals.length, 11);
   check('재료별 금액을 모두 더하면 4,480원', lineVals.reduce((a, b) => a + b, 0), 4480);
@@ -187,7 +188,7 @@ try {
 
   await nav(page, '#/demo/bep');
   await expectText(page, '#bep-daily', '36그릇', '(시연 기본값) 구매처 바꾸기 전 하루 36그릇');
-  await expectText(page, '#bep-monthly', '1,060그릇', '(시연 기본값) 한 달 1,060그릇');
+  await expectText(page, '#bep-monthly', '1,080그릇', '(시연 기본값) 한 달 = 하루 36 × 30 = 1,080그릇');
 
   section('A6. 구매처 가격 비교: 등심');
   await nav(page, '#/demo/menu/demo-roskatsu');
@@ -304,7 +305,7 @@ try {
   await page.fill('#ratio-text', '6:4');
   await page.getByRole('button', { name: '적용', exact: true }).click();
   await expectText(page, '#bep-margin-value', '4,200원', '6:4 → 평균 남는 금액 4,200원');
-  await expectText(page, '#bep-monthly', '715그릇', '한 달 715그릇');
+  await expectText(page, '#bep-monthly', '725그릇', '한 달 = 하루 29 × 25 = 725그릇');
   await expectText(page, '#bep-daily', '29그릇', '하루 29그릇');
   check('비율 합으로 나눈 비중 60%', await textOf(page, '#share-demo-roskatsu'), '60%');
   await page.reload();
@@ -518,6 +519,13 @@ try {
   check('카카오 공급자로 로그인 요청', oauth.provider, 'kakao');
   check('돌아올 주소 = GitHub Pages 하위 경로', oauth.redirectTo, BASE);
   check('로그인 후 ?code 지우고 내 가게 홈으로', new URL(p1.url()).search + new URL(p1.url()).hash, '#/my/home');
+  await expectText(p1, '#main h1', '가게 이름이 무엇인가요?', '내 가게 등록: 가게 이름부터');
+  await p1.getByRole('button', { name: '다음' }).click();
+  check('가게 이름 비우고 다음 → 오류', await textOf(p1, '#e-storeName'), '가게 이름을 적어 주세요');
+  await p1.fill('#setup-name', '우리 돈카츠');
+  await p1.getByRole('button', { name: '다음' }).click();
+  await expectText(p1, '#main h1', '우리 돈카츠', '홈 제목 = 가게 이름 (내 가게 중복 없음)');
+  check('홈에 내 가게 글자는 한 번만', ((await textOf(p1, '#main')) || '').split('내 가게').length - 1 <= 1, true);
   await expectText(p1, '#main', /첫 메뉴를 등록해 볼까요\?/, '빈 가게 안내');
 
   section('B2. 메뉴·재료 입력 (같은 화면) · 재료 재사용 · 단위 제한');
@@ -573,7 +581,10 @@ try {
   check('뒤로 가기 해도 이전 가게 정보 안 보임', /로스카츠|히레카츠|행복 돈카츠/.test(await textOf(p2, '#app')), false);
   await nav(p2, '#/my/home');
   await kakaoLogin(p2, U2);
-  await expectText(p2, '#main', /첫 메뉴를 등록해 볼까요\?/, 'U2는 빈 가게');
+  await expectText(p2, '#main h1', '가게 이름이 무엇인가요?', 'U2는 빈 가게 → 가게 이름부터');
+  await p2.fill('#setup-name', '치즈 하우스');
+  await p2.getByRole('button', { name: '다음' }).click();
+  await expectText(p2, '#main', /첫 메뉴를 등록해 볼까요\?/, 'U2 첫 메뉴 안내');
   check('U2 화면에 U1 데이터 없음', /로스카츠|히레카츠|행복 돈카츠/.test(await textOf(p2, '#app')), false);
   const peek = await p2.evaluate(uid => window.__lwMock({ kind: 'query', token: window.__LW_DEBUG__.Account.uid, q: { table: 'stores', kind: 'select', cols: 'id, app_state', filters: [['owner_id', uid]], single: 'maybe' } }), U1);
   check('U2가 U1 가게를 직접 조회해도 RLS로 빈 결과', peek.data, null);
@@ -656,6 +667,47 @@ try {
   await p2.getByRole('button', { name: '메뉴 저장하기' }).click();
   check('총액 비우고 저장 → 오류', await textOf(p2, '#e-quickCost'), '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요');
   await p2.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
+
+  section('B6-2. 많이 쓰는 재료 버튼 · 재료 이름 자동완성');
+  await nav(p2, '#/my/menu/new');
+  await p2.locator('label:has(input[name="costMode"][value="items"])').click();
+  await p2.click('#add-line-btn');
+  await p2.waitForSelector('#line-form');
+  { const tabNew = p2.locator('label:has(input[name="lineTab"][value="new"])'); if (await tabNew.count()) await tabNew.click(); }
+  await p2.locator('[data-act="ing-preset"][data-name="계란"]').click();
+  check('계란 버튼 → 이름·1판(30개) 채움', [await p2.inputValue('#if-name'), await p2.inputValue('#if-size'), await p2.inputValue('#if-unit'), await p2.inputValue('#lf-unit')], ['계란', '30', '개', '개']);
+  check('버튼 누르면 가격 칸으로 이동', await p2.evaluate(() => document.activeElement && document.activeElement.id), 'if-price');
+  await p2.fill('#if-price', '6000');
+  await p2.fill('#lf-qty', '2');
+  check('계란 30개 6,000원 · 2개 → 400원', await textOf(p2, '#lf-preview'), /계란 30개를 6,000원에 사서 한 그릇에 2개 써요 → 한 그릇 400원/);
+  await p2.fill('#if-name', '');
+  await p2.type('#if-name', '돼지');
+  await p2.waitForSelector('#if-name-list:not([hidden])');
+  const opts = await p2.$$eval('#if-name-list .ac-opt', os => os.map(o => o.textContent));
+  check('‘돼지’ 입력 → 돼지 등심·목살·앞다리살 등 추천', ['돼지 등심', '돼지 목살', '돼지 앞다리살'].every(n => opts.some(o => o.startsWith(n))), true);
+  check('자동완성 접근성: 펼침 표시', await p2.getAttribute('#if-name', 'aria-expanded'), 'true');
+  await p2.keyboard.press('ArrowDown');
+  await p2.keyboard.press('Enter');
+  check('↓ + Enter로 첫 추천 선택 → 돼지 등심 1kg, 쓰는 단위 g', [await p2.inputValue('#if-name'), await p2.inputValue('#if-size'), await p2.inputValue('#if-unit'), await p2.inputValue('#lf-unit')], ['돼지 등심', '1', 'kg', 'g']);
+  check('선택 후 목록 닫힘', await p2.$eval('#if-name-list', l => l.hidden), true);
+  await p2.fill('#if-name', '');
+  await p2.type('#if-name', '달걀');
+  await p2.waitForSelector('#if-name-list:not([hidden])');
+  check('다른 이름(달걀)으로도 계란 추천', await textOf(p2, '#if-name-list'), /계란/);
+  await p2.keyboard.press('Escape');
+  check('Esc는 목록만 닫고 창은 그대로', [await p2.$eval('#if-name-list', l => l.hidden), !!(await p2.$('.sheet'))], [true, true]);
+  await p2.keyboard.press('Escape');
+  await p2.waitForFunction(() => !document.querySelector('.sheet'));
+  await p2.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
+  await nav(p2, '#/my/ingredients');
+  await p2.getByRole('button', { name: '새 재료 등록' }).click();
+  await p2.waitForSelector('#ing-form');
+  await p2.type('#if-name', '양파');
+  await p2.waitForSelector('#if-name-list:not([hidden])');
+  await p2.locator('#if-name-list .ac-opt', { hasText: '1망(15kg)' }).click();
+  check('재료 관리에서도 자동완성 → 양파(망) 15kg', [await p2.inputValue('#if-name'), await p2.inputValue('#if-size'), await p2.inputValue('#if-unit')], ['양파(망)', '15', 'kg']);
+  await p2.keyboard.press('Escape');
+  await p2.waitForFunction(() => !document.querySelector('.sheet'));
 
   section('B7. 카카오 공급자가 꺼져 있을 때');
   kakaoEnabled = false;

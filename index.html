@@ -308,6 +308,14 @@ main { outline: none; }
 .pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow-y: auto; padding: 2px; }
 .pick-item { position: relative; display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 2px solid var(--line); border-radius: 14px; cursor: pointer; }
 .pick-item[hidden] { display: none; }
+.ac-wrap { position: relative; }
+.ac-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30; margin: 0; padding: 6px; list-style: none; background: var(--card); border: 2px solid var(--line); border-radius: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); max-height: 300px; overflow-y: auto; }
+.ac-list[hidden] { display: none; }
+.ac-opt { display: flex; justify-content: space-between; gap: 12px; align-items: center; min-height: 48px; padding: 8px 12px; border-radius: 10px; cursor: pointer; }
+.ac-opt[aria-selected="true"], .ac-opt:hover { background: var(--primary-weak); }
+.ac-opt mark { background: none; color: var(--primary-text); font-weight: 800; }
+.ac-opt .tiny { white-space: nowrap; }
+.chips-sm .chip { min-height: 44px; padding: 6px 12px; font-size: 15px; }
 .pick-item input, .quote-pick input { width: 24px; height: 24px; margin: 3px 0 0; flex: none; accent-color: var(--primary); }
 .pick-item:has(input:checked), .quote-pick:has(input:checked) { border-color: var(--primary); background: var(--primary-weak); }
 .quote-item { padding: 12px 0; }
@@ -584,7 +592,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
 
   /** 부동소수 오차로 600.0000000001이 601이 되지 않도록 아주 작은 여유를 두고 올림 */
   function ceilSafe(x) { return Math.ceil(x - Math.max(1e-9, Math.abs(x) * 1e-12)); }
-  /** 손익분기: 월 = 고정비 ÷ 한 그릇당 남는 금액, 하루 = 고정비 ÷ 남는 금액 ÷ 영업일수 (각각 계산 후 올림) */
+  /** 손익분기: 하루 = 고정비 ÷ 남는 금액 ÷ 영업일수를 한 그릇 단위로 올림, 한 달 = 하루 × 영업일수 (두 숫자가 항상 맞게) */
   function breakEven(fixedTotal, marginPerBowl, days) {
     var F = num(fixedTotal), m = num(marginPerBowl), d = num(days);
     if (!(F >= 0)) return { ok: false, reason: 'fixed' };
@@ -592,7 +600,8 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     if (!isFinite(m)) return { ok: false, reason: 'incomplete' };
     if (!(m > 0)) return { ok: false, reason: 'margin', margin: m };
     var monthlyExact = F / m, dailyExact = F / m / d;
-    return { ok: true, monthlyExact: monthlyExact, dailyExact: dailyExact, monthly: ceilSafe(monthlyExact), daily: ceilSafe(dailyExact), margin: m };
+    var daily = ceilSafe(dailyExact);
+    return { ok: true, monthlyExact: monthlyExact, dailyExact: dailyExact, monthly: daily * d, daily: daily, margin: m };
   }
   /** 여러 메뉴: 각 메뉴의 남는 금액 × (비율 ÷ 비율 합) 의 합 */
   function weightedMargin(mix) {
@@ -713,6 +722,62 @@ var DEMO_PEERS = [
   { storeKey: 'demo-C', menuKey: '로스카츠', major: '일식', minor: '돈카츠류', rate: 46, isDemo: true },
   { storeKey: 'demo-D', menuKey: '물냉면', major: '한식', minor: '냉면류', rate: 28, isDemo: true }
 ];
+
+/* 많은 식당에서 쓰는 재료와 보통 사는 단위(이름, 양, 단위, 사는 단위 설명, 다른 이름).
+   가격은 가게·시기마다 달라서 넣지 않고, 사장님이 산 가격만 적게 함 */
+var COMMON_INGS = [
+  ['계란', 30, '개', '1판(30개)', '달걀'], ['메추리알', 1, 'kg', '1kg'],
+  ['돼지 등심', 1, 'kg', '1kg', '돈육 돈까스 돈카츠'], ['돼지 안심', 1, 'kg', '1kg', '돈육 히레'], ['돼지 목살', 1, 'kg', '1kg', '돈육'],
+  ['돼지 삼겹살', 1, 'kg', '1kg', '돈육'], ['돼지 앞다리살', 1, 'kg', '1kg', '돈육 전지'], ['돼지 뒷다리살', 1, 'kg', '1kg', '돈육 후지'],
+  ['돼지 갈비', 1, 'kg', '1kg', '돈육'], ['돼지 다짐육', 1, 'kg', '1kg', '돈육 간고기'],
+  ['소고기 양지', 1, 'kg', '1kg', '쇠고기 한우 수입'], ['소고기 사태', 1, 'kg', '1kg', '쇠고기'], ['소고기 불고기용', 1, 'kg', '1kg', '쇠고기 앞다리'],
+  ['소고기 차돌박이', 1, 'kg', '1kg', '쇠고기'], ['소고기 다짐육', 1, 'kg', '1kg', '쇠고기 간고기'],
+  ['닭다리살(정육)', 1, 'kg', '1kg', '닭고기 닭정육'], ['닭가슴살', 1, 'kg', '1kg', '닭고기'], ['생닭', 1, '개', '1마리', '닭고기 통닭'],
+  ['닭봉', 1, 'kg', '1kg', '닭고기'], ['닭날개', 1, 'kg', '1kg', '닭고기'],
+  ['베이컨', 1, 'kg', '1kg'], ['햄', 1, 'kg', '1kg', '슬라이스햄'], ['비엔나 소시지', 1, 'kg', '1kg', '소세지'], ['스팸', 1, '개', '1캔', '햄 통조림'],
+  ['냉동 새우', 1, 'kg', '1kg', '칵테일새우 흰다리'], ['오징어', 1, 'kg', '1kg'], ['주꾸미', 1, 'kg', '1kg', '쭈꾸미'], ['홍합', 1, 'kg', '1kg'],
+  ['바지락', 1, 'kg', '1kg', '조개'], ['연어', 1, 'kg', '1kg'], ['고등어', 1, '개', '1마리'], ['어묵', 1, 'kg', '1kg', '오뎅'],
+  ['참치캔', 1, '개', '1캔', '통조림'], ['맛살', 1, 'kg', '1kg', '게맛살'],
+  ['양파', 1, 'kg', '1kg'], ['양파(망)', 15, 'kg', '1망(15kg)'], ['대파', 1, 'kg', '1단(약 1kg)', '파'], ['쪽파', 1, 'kg', '1kg', '파'],
+  ['깐마늘', 1, 'kg', '1kg', '마늘'], ['다진 마늘', 1, 'kg', '1kg', '마늘'], ['생강', 1, 'kg', '1kg'],
+  ['감자', 1, 'kg', '1kg'], ['고구마', 1, 'kg', '1kg'], ['당근', 1, 'kg', '1kg'], ['양배추', 2, 'kg', '1통(약 2kg)'],
+  ['배추', 3, 'kg', '1포기(약 3kg)'], ['무', 1.5, 'kg', '1개(약 1.5kg)'], ['애호박', 1, '개', '1개', '호박'], ['오이', 1, '개', '1개'],
+  ['청양고추', 1, 'kg', '1kg', '고추'], ['풋고추', 1, 'kg', '1kg', '고추'], ['깻잎', 100, '개', '1묶음(100장)'], ['상추', 1, 'kg', '1kg'],
+  ['콩나물', 1, 'kg', '1kg'], ['숙주', 1, 'kg', '1kg', '숙주나물'], ['시금치', 1, 'kg', '1kg'], ['새송이버섯', 1, 'kg', '1kg', '버섯'],
+  ['팽이버섯', 150, 'g', '1봉(150g)', '버섯'], ['표고버섯', 1, 'kg', '1kg', '버섯'], ['양송이버섯', 1, 'kg', '1kg', '버섯'],
+  ['브로콜리', 1, '개', '1송이'], ['파프리카', 1, '개', '1개'], ['토마토', 1, 'kg', '1kg'], ['레몬', 1, '개', '1개'], ['단무지', 1, 'kg', '1kg'],
+  ['김치', 10, 'kg', '1박스(10kg)', '배추김치'], ['깍두기', 5, 'kg', '5kg', '김치'], ['두부', 1, '개', '1모', '순두부'],
+  ['우유', 1, 'L', '1L'], ['생크림', 1, 'L', '1L', '휘핑크림'], ['버터', 450, 'g', '1개(450g)'], ['모짜렐라 치즈', 2.5, 'kg', '2.5kg', '피자치즈'],
+  ['슬라이스 치즈', 100, '개', '1팩(100장)', '체다'],
+  ['쌀', 20, 'kg', '1포대(20kg)', '백미'], ['찹쌀', 1, 'kg', '1kg'], ['밀가루', 20, 'kg', '1포대(20kg)', '중력분 박력분'],
+  ['튀김가루', 1, 'kg', '1kg'], ['부침가루', 1, 'kg', '1kg'], ['빵가루', 2, 'kg', '2kg', '습식빵가루'], ['감자 전분', 1, 'kg', '1kg', '녹말'],
+  ['소면', 3, 'kg', '3kg', '국수'], ['우동면', 1, '개', '1인분', '우동사리'], ['라면 사리', 1, '개', '1개', '라면'], ['당면', 1, 'kg', '1kg'],
+  ['떡볶이 떡', 1, 'kg', '1kg', '떡'], ['냉면 사리', 1, '개', '1인분', '냉면'], ['스파게티면', 1, 'kg', '1kg', '파스타'], ['만두', 1, 'kg', '1kg'],
+  ['햄버거 빵', 1, '개', '1개', '번'], ['식빵', 1, '개', '1봉'], ['또띠아', 1, '개', '1장'],
+  ['소금', 1, 'kg', '1kg'], ['설탕', 1, 'kg', '1kg'], ['진간장', 1.8, 'L', '1.8L', '간장'], ['국간장', 1.8, 'L', '1.8L', '간장'],
+  ['고추장', 3, 'kg', '3kg'], ['된장', 3, 'kg', '3kg'], ['고춧가루', 1, 'kg', '1kg'], ['참기름', 1.8, 'L', '1.8L'], ['들기름', 1, 'L', '1L'],
+  ['식초', 1.8, 'L', '1.8L'], ['올리고당', 1.2, 'kg', '1.2kg', '물엿'], ['맛술', 1.8, 'L', '1.8L', '미림'], ['굴소스', 2.2, 'kg', '2.2kg'],
+  ['케첩', 3.3, 'kg', '3.3kg', '케찹'], ['마요네즈', 3.2, 'kg', '3.2kg'], ['돈가스 소스', 2, 'kg', '2kg', '돈까스 돈카츠'], ['후추', 1, 'kg', '1kg'],
+  ['다시다', 1, 'kg', '1kg', '조미료'], ['카레 가루', 1, 'kg', '1kg', '카레'], ['춘장', 1, 'kg', '1kg'], ['멸치 육수용', 1, 'kg', '1kg', '멸치'],
+  ['식용유', 18, 'L', '1통(18L)', '대두유 콩기름 튀김유'], ['카놀라유', 18, 'L', '1통(18L)', '튀김유'], ['올리브유', 1, 'L', '1L'],
+  ['김', 100, '개', '1속(100장)', '김밥김'], ['깨', 1, 'kg', '1kg', '통깨 참깨']
+].map(function (x) { return { name: x[0], packSize: x[1], packUnit: x[2], label: x[3], alias: x[4] || '' }; });
+/* 재료 추가 창에 버튼으로 바로 보여 줄 재료 */
+var QUICK_INGS = ['계란', '돼지 등심', '양파', '대파', '깐마늘', '쌀', '식용유', '밀가루', '빵가루', '김치', '두부', '우유'];
+function findCommonIng(name) { var n = C.normName(name); return COMMON_INGS.filter(function (x) { return C.normName(x.name) === n; })[0] || null; }
+/** 자동완성: 이름 앞부분이 맞는 것 → 이름 중간 → 다른 이름 순 */
+function suggestIngs(q, limit) {
+  var n = C.normName(q);
+  if (!n) return [];
+  var scored = [];
+  COMMON_INGS.forEach(function (x) {
+    var nm = C.normName(x.name), al = C.normName(x.alias);
+    var sc = nm.indexOf(n) === 0 ? 0 : nm.indexOf(n) > 0 ? 1 : al.indexOf(n) >= 0 ? 2 : -1;
+    if (sc >= 0) scored.push({ x: x, sc: sc });
+  });
+  scored.sort(function (a, b) { return a.sc - b.sc; });
+  return scored.slice(0, limit || 8).map(function (s) { return s.x; });
+}
 
 var TIPS = {
   common: [
@@ -1715,15 +1780,31 @@ function homeCard(link, icon, title, sub) {
   return '<a class="card pressable home-card" href="' + link + '"><span class="hc-icon">' + icon + '</span>' +
     '<span><span class="hc-title" style="display:block">' + esc(title) + '</span><span class="hc-sub" style="display:block">' + sub + '</span></span></a>';
 }
+function storeSetupHtml() {
+  App.title = '가게 이름 적기';
+  return topbar({ title: '내 가게 등록', home: false }) +
+    '<main id="main" class="stack" tabindex="-1"><div><p class="muted small">내 가게 등록 1단계</p><h1>가게 이름이 무엇인가요?</h1></div>' +
+    '<form id="store-setup" data-submit="store-setup" novalidate class="card stack-sm">' +
+    '<label class="field"><span class="field-label">가게 이름</span><input class="input" id="setup-name" name="storeName" data-field="storeName" maxlength="40" autocomplete="organization" placeholder="예) 행복 돈카츠" data-autofocus>' + fieldError('e-storeName') +
+    '<span class="field-help">홈 화면에 보여요. 다른 사장님께는 보이지 않고, 나중에 설정에서 바꿀 수 있어요.</span></label>' +
+    '<button type="submit" class="btn btn-primary">다음</button></form></main>';
+}
+function saveStoreSetup(form) {
+  var name = String(form.storeName.value || '').trim().slice(0, 40);
+  if (!showErrors(form, name ? {} : { storeName: '가게 이름을 적어 주세요' })) return;
+  commit(function (s) { s.storeName = name; });
+  toast(josa('‘' + name, '’을/’를') + ' 등록했어요. 이제 첫 메뉴를 추가해 볼까요?');
+}
 Screens.home = {
   render: function (r) {
     var st = S(), c = r.ctx, isDemo = c === 'demo';
+    if (!isDemo && !String(st.storeName || '').trim()) return storeSetupHtml();
     App.title = '홈';
     var rows = st.menus.map(function (m) { return { m: m, c: costOf(m, st) }; });
     var done = rows.filter(function (x) { return x.c.complete; });
     var bep = computeBep(st);
     var menuSub = rows.length ? '메뉴 ' + rows.length + '개' + (done.length ? ' · ' + esc(done[0].m.name) + ' ' + pct(done[0].c.rate) : '') : '첫 메뉴를 추가해 보세요';
-    var name = isDemo ? st.storeName : (st.storeName || '내 가게');
+    var name = st.storeName;
     return '<header class="topbar"><div class="topbar-title row"><span class="brand-mark" aria-hidden="true" style="width:32px;height:32px">' + ICON.bowl + '</span><span>우리 가게 원가 계산기</span></div>' +
       saveChipHtml() + '<a class="icon-btn" href="' + href(c, 'settings') + '" aria-label="설정">' + ICON.gear + '</a></header>' +
       '<main id="main" class="stack" tabindex="-1">' +
@@ -1871,9 +1952,6 @@ Screens.menu = {
       '<main id="main" class="stack" tabindex="-1">' +
       '<div class="row between wrap" style="align-items:flex-end"><div><p class="tiny">' + esc(m.major && m.minor ? m.major + ' › ' + m.minor : '분류 없음') + '</p><h1>' + esc(m.name) + '</h1></div>' +
       '<label style="min-width:180px;flex:1 1 180px;max-width:260px"><span class="tiny">다른 메뉴 보기</span><select id="menu-switch" class="select" data-change="switch-menu">' + options + '</select></label></div>' +
-      demoBanner() +
-      (isDemoRos ? '<div class="notice notice-warn"><strong>공개 시세 추정 약 56%를 설명하는 시연용 예시</strong>예요. 팀 기획안에서 공개 시세로 추정한 원가율(약 56%)을 재료별 금액으로 나눠 구성했어요. 아래 재료별 금액을 모두 더하면 한 그릇 재료비와 같아요.</div>' : '') +
-      (k.complete ? '' : '<div class="notice notice-warn stack-sm"><p><strong>아직 계산이 끝나지 않았어요.</strong></p><ul style="margin:0;padding-left:20px">' + k.issues.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul><a class="btn btn-secondary btn-sm" href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">메뉴 고치기</a></div>') +
       '<section class="tiles" aria-label="한 그릇 계산 결과">' +
       '<div class="tile"><div class="tile-label">판매가</div><div class="tile-value" id="v-price">' + won(k.price) + '</div><button type="button" class="link-btn" data-act="edit-price" style="min-height:44px;padding:4px 0">판매가 바꾸기</button></div>' +
       '<div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value" id="v-cost">' + won(k.cost) + '</div></div>' +
@@ -1881,6 +1959,9 @@ Screens.menu = {
       '<div class="tile"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (negMargin ? ' neg' : '') + '" id="v-margin">' + won(k.margin) + '</div><div class="tile-note">여기서 월세와 인건비 등을 더 지출해요</div></div>' +
       '</section>' +
       '<p class="hero-sentence" id="rate-sentence">' + esc(rateSentence(k.rate)) + '</p>' +
+      (k.complete ? '' : '<p class="notice notice-warn small" id="menu-issues"><strong>아직 계산이 덜 됐어요:</strong> ' + esc(k.issues.join(' · ')) +
+        ' <a href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">메뉴 고치기</a></p>') +
+      demoBanner() +
       '<section class="card stack-sm" aria-labelledby="cmp-h"><h2 id="cmp-h">원가율 비교</h2>' +
       '<button type="button" class="switch-row" role="switch" id="peer-switch" aria-checked="' + (st.prefs.showPeer ? 'true' : 'false') + '" data-act="toggle-peer">' +
       '<span class="sw-label">다른 가게 평균과 비교하기</span><span class="row"><span class="switch-state" aria-hidden="true">' + (st.prefs.showPeer ? '켬' : '끔') + '</span><span class="switch" aria-hidden="true"></span></span></button>' +
@@ -1889,6 +1970,7 @@ Screens.menu = {
       '<ul class="legend"><li><span class="sw" style="background:var(--series-cost)"></span><span>재료비<b>' + won(k.cost) + '</b><span class="tiny">판매가의 ' + pct(k.rate) + '</span></span></li>' +
       '<li><span class="sw" style="background:var(--series-margin)"></span><span>재료비를 빼고 남는 금액<b' + (negMargin ? ' style="color:var(--bad-text)"' : '') + '>' + won(k.margin) + '</b><span class="tiny">' + (k.rate === null ? '' : negMargin ? '판매가보다 재료비가 커서 손해예요' : '판매가의 ' + pct(100 - k.rate)) + '</span></span></li></ul></div></section>' +
       '<section class="card" aria-labelledby="ing-h"><div class="row between"><h2 id="ing-h">재료별 금액</h2><span class="tiny">비싼 순</span></div>' +
+      (isDemoRos ? '<p class="tiny" id="demo-ros-note">시연용 예시예요. 팀 기획안에서 공개 시세로 추정한 원가율(약 56%)을 재료별 금액으로 나눠 구성했어요.</p>' : '') +
       (k.quick ? '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.cost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
         '<a class="btn btn-secondary btn-sm" href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">재료별로 나눠 적기</a>'
         : lines.length ? '<ul class="list">' + lineHtml + '</ul><div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
@@ -2026,7 +2108,9 @@ function ingFormHtml(v, o) {
   o = o || {};
   if (o.sentence) return ingSentenceHtml(v);
   return '<div class="stack-sm">' +
-    '<label class="field"><span class="field-label">재료 이름</span><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(v.name || '') + '" autocomplete="off" placeholder="예) 돼지 등심">' + fieldError('e-ingName') + '</label>' +
+    (o.autocomplete
+      ? '<div class="field"><label class="field-label" for="if-name">재료 이름</label>' + ingNameInputHtml(v.name) + fieldError('e-ingName') + '</div>'
+      : '<label class="field"><span class="field-label">재료 이름</span><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(v.name || '') + '" autocomplete="off" placeholder="예) 돼지 등심">' + fieldError('e-ingName') + '</label>') +
     '<fieldset class="fieldset field"><legend>산 양 <span class="tiny">(포장 1개에 든 양)</span></legend>' +
     '<div class="qty-row"><input class="input" id="if-size" name="packSize" data-field="packSize" inputmode="decimal" value="' + esc(plainMoney(v.packSize)) + '" placeholder="예) 1" aria-label="산 양: 포장 1개에 든 양" autocomplete="off">' +
     '<select class="select" id="if-unit" name="packUnit" data-field="packUnit" aria-label="산 양 단위">' + unitOptions(o.dim, v.packUnit || 'kg', !o.dim) + '</select></div>' + fieldError('e-packSize') +
@@ -2044,7 +2128,13 @@ function ingFormHtml(v, o) {
 function ingSentenceHtml(v) {
   var more = C.num(v.packCount) > 1 || v.priceKind === 'actual';
   return '<div class="stack-sm">' +
-    '<label class="field"><span class="field-label">무엇을 샀나요?</span><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(v.name || '') + '" autocomplete="off" placeholder="예) 돼지 등심">' + fieldError('e-ingName') + '</label>' +
+    '<div class="field"><label class="field-label" for="if-name">무엇을 샀나요?</label>' + ingNameInputHtml(v.name) + fieldError('e-ingName') +
+    '<span class="field-help">‘돼지’처럼 몇 글자만 쳐도 많이 쓰는 재료가 나와요.</span></div>' +
+    '<div class="field"><span class="field-label" id="quick-ing-label">또는 눌러서 고르기 <span class="tiny">이름과 산 양이 채워져요</span></span>' +
+    '<div class="chips chips-sm" role="group" aria-labelledby="quick-ing-label">' + QUICK_INGS.map(function (n) {
+      var x = findCommonIng(n);
+      return '<button type="button" class="chip" data-act="ing-preset" data-name="' + esc(x.name) + '">' + esc(x.name) + ' <span class="tiny">' + esc(x.label) + '</span></button>';
+    }).join('') + '</div></div>' +
     '<fieldset class="fieldset field"><legend>얼마만큼 샀나요?</legend>' +
     '<div class="qty-row"><input class="input" id="if-size" name="packSize" data-field="packSize" inputmode="decimal" value="' + esc(plainMoney(v.packSize)) + '" placeholder="예) 1" aria-label="산 양" autocomplete="off">' +
     '<select class="select" id="if-unit" name="packUnit" data-field="packUnit" aria-label="산 양 단위">' + unitOptions(null, v.packUnit || 'kg', true) + '</select></div>' + fieldError('e-packSize') + '</fieldset>' +
@@ -2057,6 +2147,65 @@ function ingSentenceHtml(v) {
     '<label><input type="radio" name="priceKind" value="estimate"' + (v.priceKind !== 'actual' ? ' checked' : '') + '><span>추정가</span></label>' +
     '<label><input type="radio" name="priceKind" value="actual"' + (v.priceKind === 'actual' ? ' checked' : '') + '><span>실제 구매가</span></label></div>' +
     '<span class="field-help">영수증으로 확인한 가격이면 ‘실제 구매가’를 골라 주세요. 나중에 재료 관리에서도 바꿀 수 있어요.</span></fieldset></div></details></div>';
+}
+function ingNameInputHtml(value) {
+  return '<div class="ac-wrap"><input class="input" id="if-name" name="name" data-field="ingName" value="' + esc(value || '') + '" autocomplete="off" placeholder="예) 돼지 등심"' +
+    ' role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="if-name-list">' +
+    '<ul class="ac-list" id="if-name-list" role="listbox" aria-label="많이 쓰는 재료" hidden></ul></div>';
+}
+/** 많이 쓰는 재료 채우기: 이름·산 양·단위(포장 1개), 쓰는 양 단위는 같은 종류의 작은 단위(g·mL·개) */
+function applyCommonIng(form, x) {
+  if (!form || !x) return;
+  var set = function (name, val) { var el = form.elements[name]; if (el) el.value = val; };
+  set('name', x.name); set('packSize', x.packSize); set('packCount', 1);
+  var unitSel = form.elements.packUnit;
+  if (unitSel && [].some.call(unitSel.options, function (o) { return o.value === x.packUnit; })) {
+    unitSel.value = x.packUnit;
+    unitSel.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  var useSel = form.elements.unit;
+  if (useSel) { useSel.value = C.DIM_UNITS[C.unitDim(x.packUnit)][0]; }
+  ['ingName', 'packSize'].forEach(function (k) { var e = $('#e-' + k, form); if (e) e.hidden = true; });
+  form.dispatchEvent(new Event('input', { bubbles: true }));
+  var price = form.elements.price; if (price) price.focus();
+}
+/** 재료 이름 자동완성 (콤보박스: ↑↓로 고르고 Enter, Esc로 닫기) */
+function mountIngAutocomplete(form) {
+  var input = $('#if-name', form), list = $('#if-name-list', form);
+  if (!input || !list) return;
+  var items = [], active = -1;
+  function close() { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); active = -1; }
+  function mark(text, q) {
+    var i = text.indexOf(q);
+    return i < 0 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(q) + '</mark>' + esc(text.slice(i + q.length));
+  }
+  function show() {
+    var q = input.value.trim();
+    items = suggestIngs(q, 8).filter(function (x) { return x.name !== q; });
+    if (!items.length) { close(); return; }
+    list.innerHTML = items.map(function (x, i) {
+      return '<li class="ac-opt" role="option" id="if-opt-' + i + '" data-i="' + i + '" aria-selected="false"><span>' + mark(x.name, q) + '</span><span class="tiny">' + esc(x.label) + '</span></li>';
+    }).join('');
+    list.hidden = false; input.setAttribute('aria-expanded', 'true'); active = -1;
+  }
+  function move(d) {
+    if (list.hidden) { show(); if (list.hidden) return; }
+    active = (active + d + items.length) % items.length;
+    $all('.ac-opt', list).forEach(function (o, i) { o.setAttribute('aria-selected', String(i === active)); if (i === active && o.scrollIntoView) o.scrollIntoView({ block: 'nearest' }); });
+    input.setAttribute('aria-activedescendant', 'if-opt-' + active);
+  }
+  function choose(i) { var x = items[i]; close(); if (x) applyCommonIng(form, x); }
+  input.addEventListener('input', show);
+  input.addEventListener('focus', function () { if (input.value.trim()) show(); });
+  input.addEventListener('blur', function () { setTimeout(close, 150); });
+  input.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowDown') { e.preventDefault(); move(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    else if (e.key === 'Enter' && !list.hidden && active >= 0) { e.preventDefault(); choose(active); }
+    else if (e.key === 'Escape' && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+  });
+  list.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  list.addEventListener('click', function (e) { var o = e.target.closest('.ac-opt'); if (o) choose(Number(o.dataset.i)); });
 }
 function readIngForm(form) {
   var fd = new FormData(form);
@@ -2163,6 +2312,7 @@ function syncLineUnits() {
 }
 function mountLineSheet(sheet) {
   var form = $('#line-form', sheet);
+  mountIngAutocomplete(form);
   form.addEventListener('input', linePreviewUpdate);
   form.addEventListener('change', function (e) {
     if (e.target.name === 'packUnit') { App.ui.lineSheet.form.packUnit = e.target.value; syncLineUnits(); }
@@ -2231,13 +2381,14 @@ function openIngSheet(ingId) {
   Sheet.open('ing', sheetHead(ing ? '재료 수정' : '새 재료 등록') +
     '<form id="ing-form" data-submit="ing-save" data-id="' + esc(ing ? ing.id : '') + '" novalidate class="stack">' +
     (used.length ? '<div class="notice small">이 재료를 쓰는 메뉴 ' + used.length + '개(' + esc(used.map(function (m) { return m.name; }).join(', ')) + ')의 원가가 함께 바뀌어요.</div>' : '') +
-    ingFormHtml(ing || { name: '', packSize: '', packUnit: 'kg', packCount: 1, price: '', priceKind: 'estimate' }, { dim: dim }) +
+    ingFormHtml(ing || { name: '', packSize: '', packUnit: 'kg', packCount: 1, price: '', priceKind: 'estimate' }, { dim: dim, autocomplete: !ing }) +
     (dim ? '<p class="tiny">메뉴에서 ' + C.DIM_NAME[dim] + ' 단위로 쓰고 있어서 ' + C.DIM_UNITS[dim].join('·') + ' 중에서만 고를 수 있어요.</p>' : '') +
     '<div class="sheet-actions"><button type="submit" class="btn btn-primary">저장하기</button></div></form>',
     function (sheet) {
       var form = $('#ing-form', sheet);
       var upd = function () { var pv = $('#if-preview', sheet); if (pv) pv.textContent = ingPreviewText(readIngForm(form)); };
       form.addEventListener('input', upd); form.addEventListener('change', upd);
+      if (!ing) mountIngAutocomplete(form);
     });
 }
 function saveIngredient(form) {
@@ -2577,9 +2728,9 @@ function bepResultHtml(st) {
     '<div class="tile"><div class="tile-label">한 달 필요 판매량</div><div class="tile-value" id="bep-monthly">' + C.fmtNumber(b.monthly, 0) + '<span class="tile-unit">그릇</span></div></div>' +
     '<div class="tile tile-wide"><div class="tile-label">' + (b.mode === 'multi' ? '한 그릇당 평균 남는 금액' : '한 그릇당 남는 금액') + '</div><div class="tile-value" id="bep-margin-value">' + won(b.margin) + '</div><div class="tile-note">' + marginNote + '</div></div></div>' +
     '<details class="card-sub"><summary>어떻게 계산했나요?</summary><div class="stack-sm small" style="margin-top:8px">' +
-    '<p>한 달: 고정비 ' + won(b.fixedTotal) + ' ÷ 한 그릇당 남는 금액 ' + C.fmtNumber(b.margin, 2) + '원 = ' + C.fmtNumber(b.monthlyExact, 2) + '그릇 → 올림 <b>' + C.fmtNumber(b.monthly, 0) + '그릇</b></p>' +
-    '<p>하루: 고정비 ' + won(b.fixedTotal) + ' ÷ ' + C.fmtNumber(b.margin, 2) + '원 ÷ 영업일 ' + b.days + '일 = ' + C.fmtNumber(b.dailyExact, 2) + '그릇 → 올림 <b>' + C.fmtNumber(b.daily, 0) + '그릇</b></p>' +
-    '<p class="tiny">한 달·하루 값은 각각 계산을 끝낸 뒤 올림했어요.</p></div></details>' +
+    '<p>하루: 고정비 ' + won(b.fixedTotal) + ' ÷ 한 그릇당 남는 금액 ' + C.fmtNumber(b.margin, 2) + '원 ÷ 영업일 ' + b.days + '일 = ' + C.fmtNumber(b.dailyExact, 2) + '그릇 → 모자라지 않게 한 그릇 올려서 <b>' + C.fmtNumber(b.daily, 0) + '그릇</b></p>' +
+    '<p>한 달: 하루 ' + C.fmtNumber(b.daily, 0) + '그릇 × 영업일 ' + b.days + '일 = <b>' + C.fmtNumber(b.monthly, 0) + '그릇</b></p>' +
+    '<p class="tiny">그릇은 나눠 팔 수 없어서 하루 판매량은 항상 올림해요.</p></div></details>' +
     '<p class="tiny">카드 수수료·포장재·세금처럼 입력하지 않은 비용은 빠져 있어요.</p>';
 }
 function fixedTotalHtml(st) {
@@ -2846,6 +2997,7 @@ var Actions = {
     refreshCompare();
   },
   'add-line': function () { openLineSheet(null); },
+  'ing-preset': function (el) { applyCommonIng($('#line-form'), findCommonIng(el.dataset.name)); },
   'edit-line': function (el) { openLineSheet(el.dataset.id); },
   'remove-line': function (el) {
     var d = currentDraft();
@@ -3060,7 +3212,7 @@ var Changes = {
 };
 var Submits = {
   'save-menu': saveMenu, 'line-confirm': submitLine, 'ing-save': saveIngredient, 'quote-save': saveQuote,
-  'price-save': savePrice, 'target-save': saveTarget
+  'price-save': savePrice, 'target-save': saveTarget, 'store-setup': saveStoreSetup
 };
 function confirmLeave(target) {
   confirmSheet({
