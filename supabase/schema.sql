@@ -49,6 +49,11 @@ create table if not exists public.stores (
   constraint app_state_is_object check (jsonb_typeof(app_state) = 'object')
 );
 
+-- 가게 데이터 1개 크기 제한 (저장 공간 남용 방지): 약 1MB. 메뉴 수백 개를 넣어도 수십 KB 수준
+alter table public.stores drop constraint if exists app_state_size_limit;
+alter table public.stores add constraint app_state_size_limit
+  check (octet_length(app_state::text) <= 1000000);
+
 comment on table  public.stores is '계정별 가게 데이터. 소유자만 읽고 수정(RLS).';
 comment on column public.stores.share_consent is '내 가게 데이터 제공 동의. 꺼져 있으면 다른 가게 평균 집계에서 제외.';
 comment on column public.stores.survey_store_key is '팀 조사 기록(survey_records.store_key)과 같은 가게임을 연결하는 공통 식별자. 관리자만 지정.';
@@ -237,6 +242,22 @@ $$;
 --    - 팀 조사 기록: survey_records
 --    가게 식별: 조사된 가게가 가입해 survey_store_key가 연결되면 같은 store_key로 묶임
 -- ---------------------------------------------------------------------
+-- 다른 가게 평균을 보여 주는 최소 가게 수: 이보다 적으면 평균을 숨김(한 가게 원가율이 그대로 드러나지 않게)
+create or replace function private.peer_min_stores()
+returns integer
+language sql
+immutable
+set search_path = ''
+as $$ select 3 $$;
+
+-- 집계에 넣는 원가율 범위: 0% 초과 ~ 150% 이하 (엉터리 값으로 평균을 흔드는 것을 막음)
+create or replace function private.peer_max_rate()
+returns numeric
+language sql
+immutable
+set search_path = ''
+as $$ select 150::numeric $$;
+
 create or replace view private.peer_menu_rates as
 with consenting as (
   select s.id, s.owner_id, s.is_demo, s.updated_at, s.app_state,
@@ -334,6 +355,7 @@ revoke all on private.peer_menu_rates from public;
 --    2) 같은 가게·같은 메뉴는 가장 최근에 확인한 값만 사용
 --    3) 가게별로 원가율을 산술평균
 --    4) 가게별 평균을 다시 산술평균 (가게마다 같은 비중)
+--    5) 원가율 0% 이하·150% 초과는 제외, 가게가 3곳 미만이면 평균은 숨김(가게 수만 반환)
 --    반환: 범위, 가게 수, 평균 원가율(%) — 가게 이름·레시피·재료 구매가는 반환하지 않음
 -- ---------------------------------------------------------------------
 drop function if exists public.get_peer_average(text, text);
@@ -355,6 +377,8 @@ as $$
     where r.is_complete
       and not r.is_demo
       and r.cost_rate is not null
+      and r.cost_rate > 0
+      and r.cost_rate <= private.peer_max_rate()
       and not exists (select 1 from me where me.store_key = r.store_key)
   ),
   latest as (
@@ -373,9 +397,10 @@ as $$
     from scoped s
     group by s.store_key
   )
+  -- 가게 수는 그대로 알려 주고, 최소 가게 수보다 적으면 평균은 null
   select case when p_minor is null then 'major' else 'minor' end,
          count(*)::integer,
-         avg(per_store.store_avg)
+         case when count(*) >= private.peer_min_stores() then avg(per_store.store_avg) end
   from per_store
 $$;
 

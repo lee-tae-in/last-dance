@@ -172,8 +172,8 @@ try {
   check('낮음 배지', await textOf(page, '#cmp-body .badge-lower'), /낮아요/);
   await page.selectOption('#menu-switch', 'demo-naengmyeon');
   await page.waitForFunction(() => location.hash === '#/demo/menu/demo-naengmyeon');
-  await expectText(page, '#cmp-body .badge-info', '다른 가게 1곳과 비교', '1곳 표시');
-  await expectText(page, '#cmp-sentence', '다른 가게 냉면류 원가율 28%보다 1.9%p 낮아요', '1곳이면 그 가게 원가율로 비교');
+  await expectText(page, '#peer-few', /아직 1곳이라 평균을 보여 드릴 수 없어요[\s\S]*3곳 이상/, '1곳이면 평균 숨김 (한 가게 원가율 보호)');
+  check('1곳일 때 그 가게 원가율 노출 없음', /28%/.test(await textOf(page, '#cmp-body')), false);
   await page.click('#peer-switch');
   await expectText(page, '#cmp-sentence', '내 목표 35%보다 8.9%p 낮아요', '스위치 끄면 다시 목표와 비교');
 
@@ -373,6 +373,9 @@ try {
      B. 내 가게 (카카오 로그인 흉내 + 실제 schema.sql)
      ===================================================================== */
   const sim = await createSupabaseSim(path.join(ROOT, 'supabase', 'schema.sql'));
+  // 1~2곳 흐름을 확인하려고 최소 가게 수를 1로 낮춤 (B5 끝에서 실제 규칙 3곳도 확인)
+  const setMinStores = n => sim.admin(`create or replace function private.peer_min_stores() returns integer language sql immutable set search_path = '' as $$ select ${n} $$`);
+  await setMinStores(1);
   const U1 = '11111111-1111-4111-8111-111111111111';
   const U2 = '22222222-2222-4222-8222-222222222222';
   let kakaoEnabled = true;
@@ -587,7 +590,7 @@ try {
   await nav(p1, '#/my/settings');
   check('동의 스위치 꺼짐 표시', await p1.getAttribute('#consent-switch', 'aria-checked'), 'false');
   await p1.click('#consent-switch');
-  await expectText(p1, '.sheet', /1곳뿐이면, 그 가게의 해당 분류 원가율이 그대로 비교값으로/, '동의 화면: 1곳일 때 설명');
+  await expectText(p1, '.sheet', /3곳 이상 모였을 때만 평균을 보여 줘요/, '동의 화면: 3곳 이상일 때만 평균');
   check('동의 화면: 보이지 않는 것 안내', await textOf(p1, '.sheet'), /가게 이름, 메뉴 레시피, 재료별 구매가/);
   await p1.getByRole('button', { name: '동의하기' }).click();
   await expectEval(p1, () => document.querySelector('#consent-switch') && document.querySelector('#consent-switch').getAttribute('aria-checked'), null, 'true', '동의 켬');
@@ -611,6 +614,11 @@ try {
   await expectText(p1, '#cmp-body', /아직 비교할 가게가 없어요/, '철회 → 다음 집계에서 빠짐');
   await nav(p2, u2MenuHash);
   await expectText(p2, '#cmp-body .badge-info', '다른 가게 1곳과 비교', '철회해도 평균 보기는 가능');
+  await setMinStores(3);
+  await p2.reload();
+  await expectText(p2, '#peer-few', /아직 1곳이라 평균을 보여 드릴 수 없어요/, '실제 규칙(3곳): 서버가 평균을 숨김');
+  check('평균 숨김 때 원가율 숫자 노출 없음', /20\.6%|22\.5%/.test(await textOf(p2, '#cmp-body')), false);
+  await setMinStores(1);
 
   section('B6. 불러오기 실패와 0곳 구분 · 저장 실패 표시');
   await p1.evaluate(() => localStorage.setItem('mock-fail-rpc', '1'));

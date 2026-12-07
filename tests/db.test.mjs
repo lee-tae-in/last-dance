@@ -47,6 +47,9 @@ await db.exec(`
 section('스키마 설치 (두 번 실행해도 안전한지)');
 await db.exec(schemaSql);
 await db.exec(schemaSql);
+// 평균 계산식 자체를 1~2곳으로 검증하려고 최소 가게 수를 잠시 1로 낮춤 (실제 규칙 3곳은 9번에서 검증)
+const setMinStores = n => db.exec(`create or replace function private.peer_min_stores() returns integer language sql immutable set search_path = '' as $$ select ${n} $$`);
+await setMinStores(1);
 check('schema.sql 2회 실행 성공', true, true);
 
 const U = {
@@ -233,6 +236,23 @@ for (const r of exampleRows) {
 }
 check('연습용 CSV 3행 가져오기', (await db.query(`select count(*)::int as n from public.survey_records where store_key like 'DEMO-%'`)).rows[0].n, 3);
 check('연습용 행(is_demo=true)은 집계에서 제외 → 냉면류 0곳 그대로', await peer(U.me, '한식', '냉면류'), { scope: 'minor', stores: 0, avg: null });
+
+section('9. 보안: 최소 가게 수·원가율 범위·데이터 크기');
+await asUser(U.a);
+await db.query('update public.stores set app_state = $1', [JSON.stringify(appState([rateMenu('로스카츠', 30), rateMenu('히레카츠', 50), rateMenu('돼지국밥', 40, '국밥류', '한식'), rateMenu('조작 메뉴', 900, '국밥류', '한식')]))]);
+check('원가율 900% 같은 엉터리 값은 집계 제외 (국밥 40%만)', await peer(U.me, '한식', '국밥류'), { scope: 'minor', stores: 1, avg: 40 });
+await asAdmin();
+await db.exec(schemaSql); // 실제 규칙(최소 3곳)으로 되돌림
+const many = await peer(U.me, '일식', '돈카츠류');
+check('3곳 이상이면 평균 보임', many.stores >= 3 && many.avg !== null, true);
+check('1곳이면 가게 수만, 평균은 숨김', await peer(U.me, '한식', '국밥류'), { scope: 'minor', stores: 1, avg: null });
+await asUser(U.a);
+const big = await tryQuery('update public.stores set app_state = $1', [JSON.stringify({ junk: 'x'.repeat(1100000) })]);
+check('1MB 넘는 데이터 저장 거부', /app_state_size_limit/.test(big.error || ''), true);
+check('보통 크기는 저장됨', (await tryQuery('update public.stores set app_state = $1', [JSON.stringify(appState([rateMenu('로스카츠', 30)]))])).ok, true);
+check('로그인 사용자는 내부 설정 함수 호출 불가', (await tryQuery('select private.peer_min_stores()')).ok, false);
+await asUser(null);
+check('anon도 내부 설정 함수 호출 불가', (await tryQuery('select private.peer_min_stores()')).ok, false);
 
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 await db.close();

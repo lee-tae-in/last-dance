@@ -100,6 +100,9 @@ check('내 가게 제외', C.peerAverage(recs, { major: '일식', minor: '돈카
 check('내 가게 제외 후 가게 수', C.peerAverage(recs, { major: '일식', minor: '돈카츠류', excludeStoreKey: 'B' }).storeCount, 1);
 check('시연 데이터 제외', C.peerAverage([...recs, { storeKey: 'D', menuKey: 'x', major: '일식', minor: '돈카츠류', rate: 99, isDemo: true }], { major: '일식', minor: '돈카츠류' }).average, 50);
 check('미완성 메뉴 제외', C.peerAverage([...recs, { storeKey: 'E', menuKey: 'x', major: '일식', minor: '돈카츠류', rate: 99, complete: false }], { major: '일식', minor: '돈카츠류' }).storeCount, 2);
+const few = C.peerAverage(recs, { major: '일식', minor: '돈카츠류', minStores: 3 });
+check('최소 가게 수 미만이면 평균 숨김(가게 수는 그대로)', [few.storeCount, few.average], [2, null]);
+check('원가율 0% 이하·150% 초과는 제외', C.peerAverage([{ storeKey: 'X', menuKey: 'a', major: '한식', minor: '국밥류', rate: 900 }, { storeKey: 'Y', menuKey: 'a', major: '한식', minor: '국밥류', rate: 0 }, { storeKey: 'Z', menuKey: 'a', major: '한식', minor: '국밥류', rate: 40 }], { major: '한식', minor: '국밥류' }).storeCount, 1);
 check('0곳이면 평균 없음', C.peerAverage(recs, { major: '일식', minor: '우동류' }), { storeCount: 0, average: null, perStore: [] });
 const wide = C.peerAverage([...recs, { storeKey: 'B', menuKey: '냉모밀', major: '일식', minor: '우동류', rate: 20 }], { major: '일식' });
 check('대분류(일식 전체)로 넓히면 B=(60+20)/2=40, 전체 (40+40)/2', wide.average, 40);
