@@ -197,5 +197,72 @@ check('한 달에 벌어 주는 돈 순서: A 150만 · B 80만 · C 30만 · D 
 check('남는 금액 0원 이하는 많이 팔려도 점검', C.menuQuadrants([{ key: 'X', margin: -100, monthly: 500 }, { key: 'Y', margin: 3000, monthly: 10 }]).items.find(x => x.key === 'X').group, 'check');
 check('메뉴가 1개면 나누지 않음', C.menuQuadrants([{ margin: 1000, monthly: 10 }]).ok, false);
 
+/* 10. 직접 만든 재료 */
+section('10. 직접 만든 재료 (소스·육수: 들어간 재료 ÷ 완성량)');
+const mdList = [
+  { id: 'ketchup', name: '케첩', price: 4000, packSize: 1, packUnit: 'kg', packCount: 1 },
+  { id: 'worce', name: '우스터소스', price: 5000, packSize: 1, packUnit: 'L', packCount: 1 },
+  { id: 'sugar', name: '설탕', price: 2000, packSize: 1, packUnit: 'kg', packCount: 1 },
+  { id: 'sauce', name: '돈카츠 소스', made: true, packSize: 1, packUnit: 'kg', recipe: [
+    { ingId: 'ketchup', qty: 500, unit: 'g' }, { ingId: 'worce', qty: 300, unit: 'mL' }, { ingId: 'sugar', qty: 200, unit: 'g' }] }
+];
+const mdMap = C.indexById(mdList);
+const md = C.madeCost(mdList[3], mdMap);
+check('케첩 500g 2,000 + 우스터 300mL 1,500 + 설탕 200g 400 = 3,900원', md.cost, 3900);
+check('완성량 1kg → 1g당 3.9원', md.unitPrice, 3.9);
+const resolved = C.indexById(C.resolveMade(mdList));
+check('resolveMade: 소스의 값 = 3,900원', resolved.get('sauce').price, 3900);
+check('원래 목록은 그대로(값 없음)', mdList[3].price, undefined);
+const katsu = C.menuCost({ name: '로스카츠', price: 8000, items: [{ ingId: 'sauce', qty: 80, unit: 'g' }] }, resolved);
+check('메뉴에 소스 80g → 312원', katsu.cost, 312);
+const mdList2 = mdList.map(x => x.id === 'ketchup' ? { ...x, price: 6000 } : x);
+check('케첩 값이 오르면 소스·메뉴 원가도 따라감 (80g → 392원)', C.menuCost({ price: 8000, items: [{ ingId: 'sauce', qty: 80, unit: 'g' }] }, C.indexById(C.resolveMade(mdList2))).cost, 392);
+const nested = mdList.concat([{ id: 'dip', name: '찍먹 소스', made: true, packSize: 500, packUnit: 'g', recipe: [{ ingId: 'sauce', qty: 250, unit: 'g' }, { ingId: 'sugar', qty: 50, unit: 'g' }] }]);
+check('직접 만든 재료 안에 직접 만든 재료: 975 + 100 = 1,075원', C.madeCost(nested[4], C.indexById(nested)).cost, 1075);
+const loop = [
+  { id: 'a', name: 'A', made: true, packSize: 1, packUnit: 'kg', recipe: [{ ingId: 'b', qty: 100, unit: 'g' }] },
+  { id: 'b', name: 'B', made: true, packSize: 1, packUnit: 'kg', recipe: [{ ingId: 'a', qty: 100, unit: 'g' }] }
+];
+const lr = C.madeCost(loop[0], C.indexById(loop));
+check('서로를 넣어 돌고 돌면 계산 안 함', [lr.ok, lr.cycle], [false, true]);
+check('완성량이 없으면 계산 안 함', C.madeCost({ ...mdList[3], packSize: null }, mdMap).issues.includes('완성량을 적어 주세요'), true);
+check('완성량 단위와 쓰는 단위 종류가 다르면 메뉴에서 계산 안 함', C.lineCost({ qty: 10, unit: 'mL' }, resolved.get('sauce')).ok, false);
+
+/* 11. 옵션·세트 */
+section('11. 옵션(곱빼기·토핑) · 세트 메뉴');
+const opMap = C.indexById([{ id: 'n', price: 3000, packSize: 1, packUnit: 'kg', packCount: 1 }]);
+const opBase = C.menuCost({ name: '우동', price: 8000, items: [{ ingId: 'n', qty: 1000, unit: 'g' }] }, opMap);
+const big = C.optionCost(opBase, { name: '곱빼기', addPrice: 2000, items: [{ ingId: 'n', qty: 300, unit: 'g' }] }, opMap);
+check('곱빼기: 10,000원 · 재료비 3,000 + 900 = 3,900원 · 39%', [big.price, big.cost, big.extraCost, big.rate], [10000, 3900, 900, 39]);
+check('곱빼기 남는 금액 6,100원', big.margin, 6100);
+const cheese = C.optionCost(opBase, { name: '치즈 추가', addPrice: 1500, costMode: 'quick', quickCost: 600 }, opMap);
+check('치즈 추가(총액만): 9,500원 · 3,600원', [cheese.price, cheese.cost], [9500, 3600]);
+check('추가 금액 0원(무료 곱빼기)도 계산', C.optionCost(opBase, { name: '무료 곱빼기', addPrice: 0, items: [{ ingId: 'n', qty: 300, unit: 'g' }] }, opMap).rate, 3900 / 8000 * 100);
+check('추가 금액이 음수면 오류', C.optionCost(opBase, { addPrice: -100, items: [] }, opMap).complete, false);
+const costBy = new Map([
+  ['katsu', { name: '로스카츠', k: { price: 8000, cost: 4000, complete: true } }],
+  ['udon', { name: '미니 우동', k: { price: 4000, cost: 1700, complete: true } }]
+]);
+const set1 = C.setCost({ price: 11000, items: [{ menuId: 'katsu', qty: 1 }, { menuId: 'udon', qty: 1 }] }, costBy);
+check('세트: 따로 사면 12,000원 → 세트 11,000원 (1,000원 할인)', [set1.regular, set1.price, set1.discount], [12000, 11000, 1000]);
+check('세트 재료비 5,700원 · 원가율 51.8%', [set1.cost, Math.round(set1.rate * 10) / 10], [5700, 51.8]);
+check('세트 남는 금액 5,300원', set1.margin, 5300);
+const set2 = C.setCost({ price: 20000, items: [{ menuId: 'katsu', qty: 2 }, { menuId: 'udon', qty: 1 }] }, costBy);
+check('같은 메뉴 2개: 재료비 9,700원', set2.cost, 9700);
+check('메뉴 1그릇뿐이면 세트 아님', C.setCost({ price: 7000, items: [{ menuId: 'katsu', qty: 1 }] }, costBy).complete, false);
+check('없는 메뉴가 있으면 계산 덜 됨', C.setCost({ price: 7000, items: [{ menuId: 'katsu', qty: 1 }, { menuId: 'gone', qty: 1 }] }, costBy).complete, false);
+
+/* 12. 가격 변동 */
+section('12. 가격 변동 (기간 안 첫 가격 → 지금 가격)');
+const logs = [
+  { at: '2026-11-01T00:00:00Z', beforeUnit: 10, afterUnit: 11 },
+  { at: '2026-11-20T00:00:00Z', beforeUnit: 11, afterUnit: 12 },
+  { at: '2026-09-01T00:00:00Z', beforeUnit: 8, afterUnit: 10 }
+];
+const pc = C.priceChange(logs, 12, '2026-10-15T00:00:00Z');
+check('기간 안 기록 2개: 10원 → 12원 = 20% 올라감', [pc.from, pc.to, pc.count, Math.round(pc.pct * 1e6) / 1e6], [10, 12, 2, 20]);
+check('전체 기간: 8원 → 12원 = 50%', C.priceChange(logs, 12).pct, 50);
+check('기간 안 기록이 없으면 null', C.priceChange(logs, 12, '2026-12-01T00:00:00Z'), null);
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

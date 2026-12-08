@@ -585,9 +585,97 @@ try {
   await page.click('.sheet [data-act="confirm-yes"]');
   await page.waitForFunction(() => !document.querySelector('.sheet'));
 
+  section('A12-12. 직접 만든 재료 (소스·육수)');
+  await nav(page, '#/demo/ingredients');
+  await page.click('#new-made-btn');
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients/made/new');
+  await page.fill('#md-name', '특제 소스');
+  await page.fill('#md-yield', '1');
+  await page.selectOption('#md-yield-unit', 'kg');
+  const ml1 = await page.$eval('#md-lines .led-ing', el => el.dataset.id);
+  await page.selectOption('#md-ing-' + ml1, 'd-sauce');
+  await page.fill('#md-qty-' + ml1, '500');
+  await page.selectOption('#md-unit-' + ml1, 'g');
+  await expectText(page, '#md-cost-' + ml1, '3,000원', '줄마다 금액: 돈카츠 소스 500g = 3,000원');
+  await page.click('#md-add');
+  const ml2 = await page.$$eval('#md-lines .led-ing', els => els[1].dataset.id);
+  await page.selectOption('#md-ing-' + ml2, 'd-miso');
+  await page.fill('#md-qty-' + ml2, '300');
+  await page.selectOption('#md-unit-' + ml2, 'g');
+  await expectText(page, '#md-summary', /들어간 재료 합계 6,000원[\s\S]*완성량 1kg/, '미리 보기: 3,000 + 3,000 = 6,000원 (1kg)');
+  await page.fill('#md-yield', '');
+  await page.click('[data-act="md-save"]');
+  await expectText(page, '#e-mdYield', /완성량을 0보다 큰 숫자로/, '완성량 빠지면 저장 안 함');
+  await page.fill('#md-yield', '1');
+  await page.click('[data-act="md-save"]');
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients');
+  await toastHas(page, /특제 소스.*등록했어요/, '등록 안내');
+  const madeId = await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(i => i.name === '특제 소스').id);
+  const madeNow = () => page.evaluate(id => { const i = window.__LW_DEBUG__.Data.demo.ingredients.find(x => x.id === id); return [i.made, i.price, i.packSize, i.packUnit]; }, madeId);
+  check('단가 자동 계산 (1kg에 6,000원)', await madeNow(), [true, 6000, 1, 'kg']);
+  await expectText(page, '#made-list', /특제 소스[\s\S]*완성량 1kg · 들어간 재료 2개 · 재료비 6,000원/, '직접 만든 재료 목록');
+  check('미소된장에 "넣은 직접 만든 재료" 표시', await textOf(page, '#ing-list [data-ing="d-miso"]'), /넣은 직접 만든 재료: 특제 소스/);
+
+  section('A12-13. 가격 변동 기록 · 오른 재료 알림 · 직접 만든 재료도 따라 바뀜');
+  check('처음엔 오른 재료 알림 없음', await page.locator('#price-alerts').count(), 0);
+  await page.getByRole('button', { name: '돈카츠 소스 수정' }).click();
+  await page.waitForSelector('#ing-form');
+  check('기록 없을 때 안내', await page.locator('#price-history-empty').count(), 1);
+  await page.fill('#if-price', '15000');
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('직접 만든 재료도 새 단가로 (3,750 + 3,000)', (await madeNow())[1], 6750);
+  await expectText(page, '#price-alerts', /값이 오른 재료 1개[\s\S]*돈카츠 소스[\s\S]*\+25%[\s\S]*카츠 한 그릇 재료비 \+120원/, '재료 관리: 오른 재료와 메뉴 영향(80g × 1.5원 = 120원)');
+  await nav(page, '#/demo/home');
+  await expectText(page, '#price-alerts', /돈카츠 소스[\s\S]*재료 관리에서 기록 보기/, '홈에도 알림');
+  await nav(page, '#/demo/ingredients');
+  await page.getByRole('button', { name: '돈카츠 소스 수정' }).click();
+  await page.waitForSelector('#price-history');
+  await page.click('#price-history summary');
+  await expectText(page, '#price-history', /가격 변동 기록 1건[\s\S]*12,000원 → 15,000원/, '수정 화면에 가격 변동 기록');
+  await page.fill('#if-price', '12000');
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('기록 2건 쌓임', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.priceLog.filter(x => x.ingId === 'd-sauce').length), 2);
+  await expectEval(page, () => document.querySelectorAll('#price-alerts').length, null, 0, '원래 값으로 내리면 알림 사라짐');
+  check('직접 만든 재료도 원래대로', (await madeNow())[1], 6000);
+  await page.getByRole('button', { name: '미소된장 삭제' }).click();
+  await expectText(page, '.sheet', /특제 소스/, '들어간 재료를 지우려 하면 직접 만든 재료 안내');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+
+  section('A12-14. 옵션 (곱빼기)');
+  await nav(page, '#/demo/menu/demo-udon');
+  const udon = await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo, C = window.CostCalc, m = st.menus.find(x => x.id === 'demo-udon'); const k = C.menuCost(m, C.indexById(C.resolveMade(st.ingredients))); return { price: m.price, cost: k.cost, rate: C.fmtPct((k.cost + 600) / (m.price + 2000) * 100) }; });
+  await page.click('#new-option-btn');
+  await page.locator('.sheet [data-act="op-preset"]', { hasText: '곱빼기' }).click();
+  check('자주 쓰는 옵션 버튼 → 이름', await page.inputValue('#op-name'), '곱빼기');
+  await page.fill('#op-price', '2000');
+  await page.locator('label:has(input[name="opMode"][value="quick"])').click();
+  await page.fill('#op-quick-input', '600');
+  await expectText(page, '#op-rate', '원가율 ' + udon.rate + ' · 남는 금액 ' + Math.round(udon.price + 2000 - udon.cost - 600).toLocaleString('ko-KR') + '원', '옵션 미리 보기: (재료비 + 600) ÷ (판매가 + 2,000)');
+  await page.click('#opt-form button[type="submit"]');
+  await toastHas(page, /‘곱빼기’ 옵션을 추가했어요/, '옵션 추가 안내');
+  await expectText(page, '#opt-list', new RegExp('곱빼기 \\+2,000원[\\s\\S]*' + udon.rate.replace('.', '\\.')), '옵션 목록에 원가율');
+
+  section('A12-15. 세트 메뉴');
+  await nav(page, '#/demo/menus');
+  await page.click('#new-set-btn');
+  await page.fill('#sf-name', '돈카츠 우동 세트');
+  await page.fill('#sq-demo-roskatsu', '1');
+  await page.fill('#sf-price', '11000');
+  await page.click('#set-form button[type="submit"]');
+  await expectText(page, '#e-setItems', /2그릇 이상/, '한 그릇만이면 세트 저장 안 함');
+  await page.fill('#sq-demo-udon', '1');
+  const setRate = await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo, C = window.CostCalc, map = C.indexById(C.resolveMade(st.ingredients)); const c = ['demo-roskatsu', 'demo-udon'].reduce((a, id) => a + C.menuCost(st.menus.find(m => m.id === id), map).cost, 0); return C.fmtPct(c / 11000 * 100); });
+  await expectText(page, '#set-preview', new RegExp('따로 사면 12,000원[\\s\\S]*원가율 ' + setRate.replace('.', '\\.') + '[\\s\\S]*1,000원 싸요'), '세트 미리 보기: 따로 사면·원가율·할인');
+  await page.click('#set-form button[type="submit"]');
+  await toastHas(page, /돈카츠 우동 세트.*만들었어요. 세트 원가율/, '세트 만들기 안내');
+  await expectText(page, '#set-list', /돈카츠 우동 세트 · 11,000원[\s\S]*로스카츠 \+ 미니 우동[\s\S]*1,000원 할인/, '세트 목록');
+
   section('A13. 휴대폰 폭(360px) 가로 스크롤 없음 · 다크 모드');
   await page.setViewportSize({ width: 360, height: 740 });
-  const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/ingredients/prices', '#/demo/share', '#/demo/print', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home'];
+  const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/ingredients/prices', '#/demo/share', '#/demo/print', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home', '#/demo/ingredients/made/new', '#/demo/ingredients/made/' + madeId, '#/demo/menu/demo-udon'];
   const overflow = [];
   for (const h of routes) {
     await nav(page, h);
@@ -597,7 +685,7 @@ try {
     const w = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
     if (w.sw > w.cw) overflow.push(`${h} (${w.sw}>${w.cw})`);
   }
-  check('12개 화면 모두 가로 스크롤 없음', overflow, []);
+  check(routes.length + '개 화면 모두 가로 스크롤 없음', overflow, []);
   await page.setViewportSize({ width: 390, height: 844 });
 
   section('A14. 로그인 미설정 안내');
@@ -668,6 +756,7 @@ try {
           select: function (c) { if (!q.kind) q.kind = 'select'; q.cols = c; return b; },
           insert: function (v) { q.kind = 'insert'; q.values = v; return b; },
           update: function (v) { q.kind = 'update'; q.values = v; return b; },
+          delete: function () { q.kind = 'delete'; return b; },
           eq: function (c, v) { q.filters.push([c, v]); return b; },
           maybeSingle: function () { q.single = 'maybe'; return run(); },
           single: function () { q.single = 'single'; return run(); },
@@ -973,6 +1062,127 @@ try {
   check('재료 관리에서도 자동완성 → 양파(망) 15kg', [await p2.inputValue('#if-name'), await p2.inputValue('#if-size'), await p2.inputValue('#if-unit')], ['양파(망)', '15', 'kg']);
   await p2.keyboard.press('Escape');
   await p2.waitForFunction(() => !document.querySelector('.sheet'));
+
+  section('B8. 여러 가게(2호점) · 직원 초대 · 보기만 권한 · 덮어쓰기 경고');
+  const U3 = '33333333-3333-4333-8333-333333333333';
+  const menu1 = row1.app_state.menus[0].id;
+  const salesDb = async () => (await sim.admin(`select app_state->'menus'->0->>'monthlySales' as v from public.stores where owner_id = $1 and store_name = '행복 돈카츠'`, [U1]))[0].v;
+  await nav(p1, '#/my/settings');
+  await expectText(p1, '#team-body', /아직 함께 쓰는 직원이 없어요/, '주인: 가게·직원 칸');
+  await p1.click('#invite-editor');
+  await p1.waitForSelector('#invite-code');
+  const code = await textOf(p1, '#invite-code');
+  check('초대 코드 10자리 (헷갈리는 글자 없음)', code, /^[A-HJ-NP-Z2-9]{5}-[A-HJ-NP-Z2-9]{5}$/);
+  await p1.keyboard.press('Escape');
+  await p1.waitForFunction(() => !document.querySelector('.sheet'));
+  await expectText(p1, '#invite-list', new RegExp(code + '[\\s\\S]*고치기 권한'), '안 쓴 초대 코드 목록');
+  const d4 = await deviceContext('기기4');
+  const p4 = d4.p;
+  await p4.goto(BASE + '#/my/home');
+  await kakaoLogin(p4, U3);
+  await expectText(p4, '#join-h', '직원으로 초대받았나요?', '첫 화면에 초대 코드 넣는 칸');
+  await p4.fill('#join-code', 'AAAAA-BBBBB');
+  await p4.click('#join-form button[type="submit"]');
+  await expectText(p4, '#e-joinCode', /초대 코드가 맞지 않거나/, '틀린 코드 안내');
+  await p4.fill('#join-code', code.toLowerCase().replace('-', ' '));
+  await p4.click('#join-form button[type="submit"]');
+  await expectText(p4, '#main h1', '행복 돈카츠', '직원: 주인 가게로 들어옴 (소문자·띄어쓰기도 됨)');
+  await toastHas(p4, /행복 돈카츠’에 고치기 권한으로 들어왔어요/, '들어온 안내');
+  check('홈에 함께 쓰는 가게 표시', await textOf(p4, '#main'), /함께 쓰는 가게 · 고치기 권한/);
+  check('로그인하며 생긴 빈 가게는 지움', (await sim.admin('select count(*)::int as n from public.stores where owner_id = $1', [U3]))[0].n, 0);
+  await nav(p4, '#/my/menu/' + menu1);
+  await p4.fill('#sales-input', '270');
+  await waitSaved(p4, '직원이 고친 내용 저장');
+  check('DB에 직원이 고친 판매량', await salesDb(), '270');
+  await nav(p1, '#/my/menu/' + menu1);
+  await p1.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expectEval(p1, () => document.querySelector('#sales-input') && document.querySelector('#sales-input').value, null, '270', '주인 화면에 직원이 고친 내용 불러옴');
+
+  // 덮어쓰기 경고: 직원이 먼저 저장한 뒤 주인이 옛 화면에서 고침
+  await p4.fill('#sales-input', '280');
+  await waitSaved(p4, '직원 280 저장');
+  await p1.fill('#sales-input', '290');
+  await expectText(p1, '.sheet', /다른 사람이 먼저 이 가게를 고쳤어요/, '주인: 덮어쓰기 경고');
+  await expectText(p1, '[data-save-chip]', '다른 사람이 먼저 고침 · 확인', '저장 표시도 경고');
+  check('그사이 DB는 직원 값 그대로', await salesDb(), '280');
+  await p1.getByRole('button', { name: '다른 사람 것 불러오기' }).click();
+  await expectEval(p1, () => document.querySelector('#sales-input').value, null, '280', '다른 사람 것 불러오기 → 280');
+  await p4.fill('#sales-input', '300');
+  await waitSaved(p4, '직원 300 저장');
+  await p1.fill('#sales-input', '310');
+  await expectText(p1, '.sheet', /다른 사람이 먼저 이 가게를 고쳤어요/, '다시 경고');
+  await p1.getByRole('button', { name: '내 것으로 덮어쓰기' }).click();
+  await waitSaved(p1, '내 것으로 덮어쓰기 → 저장됨');
+  check('DB 310', await salesDb(), '310');
+  await p4.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expectEval(p4, () => document.querySelector('#sales-input').value, null, '310', '직원 화면도 새 값 불러옴');
+
+  // 권한을 보기만으로
+  await nav(p1, '#/my/settings');
+  await expectText(p1, '#member-list', /테스트 사장님/, '함께 쓰는 직원 목록');
+  check('쓴 초대 코드는 목록에서 빠짐', await p1.locator('#invite-list').count(), 0);
+  await p1.selectOption('#member-list select', 'viewer');
+  await toastHas(p1, /권한을 보기만으로 바꿨어요/, '권한 바꿈 안내');
+  await p1.setViewportSize({ width: 360, height: 740 });
+  const wide = async () => p1.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth || [...document.querySelectorAll('#team *')].some(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1));
+  check('360px: 가게·직원 칸 넘치지 않음', await wide(), false);
+  await p1.click('#invite-viewer');
+  await p1.waitForSelector('#invite-code');
+  check('360px: 초대 코드 화면 넘치지 않음', await p1.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth || document.querySelector('#invite-code').scrollWidth > document.querySelector('#invite-code').clientWidth), false);
+  await p1.keyboard.press('Escape');
+  await p1.waitForFunction(() => !document.querySelector('.sheet'));
+  await p1.locator('#invite-list').getByRole('button', { name: /초대 코드 지우기/ }).click();
+  await expectEval(p1, () => document.querySelectorAll('#invite-list').length, null, 0, '초대 코드 지우기');
+  await p1.setViewportSize({ width: 390, height: 844 });
+  await p4.reload();
+  await expectText(p4, '#viewer-banner', /보기만 할 수 있는 가게예요/, '보기만 직원: 안내 띠');
+  await p4.fill('#sales-input', '999');
+  await toastHas(p4, /보기만 할 수 있는 가게예요/, '고치려 하면 안내');
+  await expectEval(p4, () => document.querySelector('#sales-input').value, null, '310', '화면 값도 원래대로');
+  const direct = await p4.evaluate(() => window.__lwMock({ kind: 'query', token: window.__LW_DEBUG__.Account.uid, q: { table: 'stores', kind: 'update', values: { store_name: '해킹' }, filters: [['id', window.__LW_DEBUG__.Account.store.id]], cols: 'id' } }));
+  check('보기만 직원이 직접 고쳐도 서버가 막음 (0행)', direct.data, []);
+  check('DB 그대로', await salesDb(), '310');
+  await nav(p4, '#/my/settings');
+  check('가게 이름 칸 잠김', await p4.isDisabled('#store-name'), true);
+  check('동의는 주인만', await textOf(p4, '#consent-h + p'), /가게 주인만/);
+  await p4.click('#leave-store-btn');
+  await p4.click('.sheet [data-act="confirm-yes"]');
+  await toastHas(p4, /가게에서 나왔어요/, '직원: 가게에서 나가기');
+  await expectText(p4, '#main h1', '가게 이름이 무엇인가요?', '나가면 내 새 가게로');
+  await d4.c.close();
+
+  // 2호점
+  await nav(p1, '#/my/home');
+  await nav(p1, '#/my/settings');
+  await expectText(p1, '#team-body', /아직 함께 쓰는 직원이 없어요/, '직원이 나가면 주인 목록에서도 빠짐');
+  await p1.click('#new-store-btn');
+  await p1.fill('#ns-name', '행복 돈카츠 2호점');
+  await p1.click('#new-store-form button[type="submit"]');
+  await expectText(p1, '#main h1', '행복 돈카츠 2호점', '새 가게(2호점)로 바뀜');
+  await toastHas(p1, /2호점’을 만들었어요/, '만들기 안내');
+  check('2호점은 빈 상태', await textOf(p1, '#main'), /첫 메뉴를 등록해 볼까요\?/);
+  check('DB에 가게 2개', (await sim.admin('select count(*)::int as n from public.stores where owner_id = $1', [U1]))[0].n, 2);
+  await p1.reload();
+  await expectText(p1, '#main h1', '행복 돈카츠 2호점', '새로고침해도 고른 가게 그대로');
+  await p1.getByRole('link', { name: '가게 바꾸기' }).click();
+  await p1.locator('#store-list li', { hasText: /^행복 돈카츠주인/ }).getByRole('button', { name: '이 가게로 바꾸기' }).click();
+  await expectText(p1, '#main h1', '행복 돈카츠', '1호점으로 바꾸기');
+  check('1호점 데이터 그대로', await textOf(p1, '#main'), /메뉴 2개/);
+  await nav(p1, '#/my/settings');
+  await p1.locator('#store-list li', { hasText: '2호점' }).getByRole('button', { name: '이 가게로 바꾸기' }).click();
+  await expectText(p1, '#main h1', '행복 돈카츠 2호점', '다시 2호점');
+  await nav(p1, '#/my/settings');
+  await p1.click('#delete-store-btn');
+  await expectText(p1, '.sheet', /되돌릴 수 없어요/, '가게 삭제 확인');
+  await p1.click('.sheet [data-act="confirm-yes"]');
+  await expectText(p1, '#main h1', '행복 돈카츠', '삭제 후 남은 가게로');
+  check('DB에 가게 1개', (await sim.admin('select count(*)::int as n from public.stores where owner_id = $1', [U1]))[0].n, 1);
+  await nav(p2, '#/my/settings');
+  await p2.click('#team details summary');
+  await p2.fill('#join-code', code);
+  await p2.click('#join-form button[type="submit"]');
+  await expectText(p2, '#e-joinCode', /초대 코드가 맞지 않거나/, '이미 쓴 초대 코드는 다시 못 씀');
+  check('U2는 자기 가게 그대로', await textOf(p2, '#cur-store-name'), '치즈 하우스');
 
   section('B7. 카카오 공급자가 꺼져 있을 때');
   kakaoEnabled = false;

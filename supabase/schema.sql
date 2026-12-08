@@ -6,7 +6,9 @@
 --        여러 번 실행해도 안전하도록(idempotent) 작성했습니다.
 --
 -- 구성
---   public.stores          : 계정(카카오 로그인)별 가게 1개. 앱 데이터 전체를 app_state(JSON)로 저장
+--   public.stores          : 가게. 앱 데이터 전체를 app_state(JSON)로 저장. 한 계정이 여러 가게(2호점 등)를 만들 수 있음
+--   public.store_members   : 초대받은 직원 (고치기 editor / 보기만 viewer)
+--   public.store_invites   : 직원 초대 코드 (7일 동안 한 번만 쓸 수 있음. API로 직접 읽을 수 없음)
 --   public.survey_records  : 팀이 실제로 조사한 비교 기록 (관리자만 입력)
 --   private.peer_menu_rates: 비교 집계용 내부 뷰 (API로 노출되지 않음)
 --   public.get_peer_average: 다른 가게 평균만 돌려주는 집계 전용 함수
@@ -28,11 +30,11 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
--- 1. 가게 (계정당 1개)
+-- 1. 가게 (한 계정이 여러 개 만들 수 있음, 직원은 초대 코드로 함께 씀)
 -- ---------------------------------------------------------------------
 create table if not exists public.stores (
   id                  uuid primary key default gen_random_uuid(),
-  owner_id            uuid not null unique default auth.uid()
+  owner_id            uuid not null default auth.uid()
                       references auth.users (id) on delete cascade,
   store_name          text not null default '',
   -- 메뉴·재료·구매처 기록·고정비·영업일수·판매량을 담은 앱 데이터 (index.html의 state 구조)
@@ -54,7 +56,11 @@ alter table public.stores drop constraint if exists app_state_size_limit;
 alter table public.stores add constraint app_state_size_limit
   check (octet_length(app_state::text) <= 1000000);
 
-comment on table  public.stores is '계정별 가게 데이터. 소유자만 읽고 수정(RLS).';
+-- 예전 '계정당 가게 1개' 제약을 풀고(2호점), 소유자로 찾는 색인만 둠
+alter table public.stores drop constraint if exists stores_owner_id_key;
+create index if not exists stores_owner_idx on public.stores (owner_id);
+
+comment on table  public.stores is '가게 데이터. 소유자와 초대받은 직원만 읽고, 소유자와 고치기 권한 직원만 수정(RLS).';
 comment on column public.stores.share_consent is '내 가게 데이터 제공 동의. 꺼져 있으면 다른 가게 평균 집계에서 제외.';
 comment on column public.stores.survey_store_key is '팀 조사 기록(survey_records.store_key)과 같은 가게임을 연결하는 공통 식별자. 관리자만 지정.';
 
@@ -71,6 +77,10 @@ begin
     if is_api_user then
       new.survey_store_key := null;
       new.is_demo := false;
+      -- 한 계정이 만들 수 있는 가게: 5개까지 (저장 공간 남용 방지)
+      if (select count(*) from public.stores s where s.owner_id = new.owner_id) >= 5 then
+        raise exception '가게는 한 계정에 5개까지 만들 수 있어요' using errcode = 'check_violation';
+      end if;
     end if;
     new.created_at := now();
     if new.share_consent then
@@ -83,6 +93,10 @@ begin
       new.owner_id := old.owner_id;
       new.survey_store_key := old.survey_store_key;
       new.is_demo := old.is_demo;
+      -- 데이터 제공 동의는 가게 주인만 바꿀 수 있음 (직원이 바꿔도 그대로)
+      if old.owner_id is distinct from auth.uid() then
+        new.share_consent := old.share_consent;
+      end if;
     end if;
     new.created_at := old.created_at;
     if new.share_consent is distinct from old.share_consent then
@@ -91,7 +105,8 @@ begin
       new.consent_updated_at := old.consent_updated_at;
     end if;
   end if;
-  new.updated_at := now();
+  -- 밀리초까지만 기록: 앱이 '마지막으로 본 시각'과 같을 때만 저장(덮어쓰기 경고)할 때 정확히 비교하려고
+  new.updated_at := date_trunc('milliseconds', clock_timestamp());
   return new;
 end;
 $$;
@@ -101,26 +116,74 @@ create trigger stores_before_write
   before insert or update on public.stores
   for each row execute function private.stores_before_write();
 
--- RLS: 내 가게는 소유자만 읽고 수정
+-- ---------------------------------------------------------------------
+-- 1-1. 직원 (가게 주인이 초대 코드로 초대. 고치기 editor / 보기만 viewer)
+-- ---------------------------------------------------------------------
+create table if not exists public.store_members (
+  store_id     uuid not null references public.stores (id) on delete cascade,
+  user_id      uuid not null references auth.users (id) on delete cascade,
+  role         text not null check (role in ('editor', 'viewer')),
+  member_name  text not null default '' check (char_length(member_name) <= 30),
+  created_at   timestamptz not null default now(),
+  primary key (store_id, user_id)
+);
+create index if not exists store_members_user_idx on public.store_members (user_id);
+comment on table public.store_members is '가게를 함께 쓰는 직원. 본인 행만 직접 읽을 수 있고, 추가·변경은 초대 함수로만.';
+
+alter table public.store_members enable row level security;
+drop policy if exists "store_members: 본인 조회" on public.store_members;
+create policy "store_members: 본인 조회" on public.store_members
+  for select to authenticated
+  using (user_id = (select auth.uid()));
+revoke all on table public.store_members from anon, authenticated;
+grant select on table public.store_members to authenticated;
+
+-- 초대 코드: 7일 동안 한 번만 쓸 수 있음. 정책이 없어 API로 직접 읽거나 쓸 수 없음 (함수로만)
+create table if not exists public.store_invites (
+  code         text primary key,
+  store_id     uuid not null references public.stores (id) on delete cascade,
+  role         text not null check (role in ('editor', 'viewer')),
+  created_by   uuid not null references auth.users (id) on delete cascade,
+  created_at   timestamptz not null default now(),
+  expires_at   timestamptz not null default now() + interval '7 days',
+  used_by      uuid references auth.users (id) on delete set null,
+  used_at      timestamptz
+);
+create index if not exists store_invites_store_idx on public.store_invites (store_id);
+alter table public.store_invites enable row level security;
+revoke all on table public.store_invites from anon, authenticated;
+
+-- RLS: 가게는 소유자와 직원이 읽고, 소유자와 '고치기' 직원이 수정, 추가·삭제는 소유자만
 alter table public.stores enable row level security;
 
 drop policy if exists "stores: 소유자 조회" on public.stores;
 drop policy if exists "stores: 소유자 추가" on public.stores;
 drop policy if exists "stores: 소유자 수정" on public.stores;
 drop policy if exists "stores: 소유자 삭제" on public.stores;
+drop policy if exists "stores: 소유자·직원 조회" on public.stores;
+drop policy if exists "stores: 소유자·고치기 직원 수정" on public.stores;
 
-create policy "stores: 소유자 조회" on public.stores
+create policy "stores: 소유자·직원 조회" on public.stores
   for select to authenticated
-  using (owner_id = (select auth.uid()));
+  using (
+    owner_id = (select auth.uid())
+    or exists (select 1 from public.store_members m where m.store_id = stores.id and m.user_id = (select auth.uid()))
+  );
 
 create policy "stores: 소유자 추가" on public.stores
   for insert to authenticated
   with check (owner_id = (select auth.uid()));
 
-create policy "stores: 소유자 수정" on public.stores
+create policy "stores: 소유자·고치기 직원 수정" on public.stores
   for update to authenticated
-  using (owner_id = (select auth.uid()))
-  with check (owner_id = (select auth.uid()));
+  using (
+    owner_id = (select auth.uid())
+    or exists (select 1 from public.store_members m where m.store_id = stores.id and m.user_id = (select auth.uid()) and m.role = 'editor')
+  )
+  with check (
+    owner_id = (select auth.uid())
+    or exists (select 1 from public.store_members m where m.store_id = stores.id and m.user_id = (select auth.uid()) and m.role = 'editor')
+  );
 
 create policy "stores: 소유자 삭제" on public.stores
   for delete to authenticated
@@ -367,9 +430,11 @@ security definer
 set search_path = ''
 as $$
   with me as (
+    -- 내 가게: 내가 주인인 가게와 직원으로 들어간 가게 모두 제외
     select coalesce(s.survey_store_key, 'app:' || s.id::text) as store_key
     from public.stores s
     where s.owner_id = auth.uid()
+       or exists (select 1 from public.store_members m where m.store_id = s.id and m.user_id = auth.uid())
   ),
   candidates as (
     select r.*
@@ -416,6 +481,224 @@ begin
   if exists (select 1 from pg_roles where rolname = 'authenticated') then
     execute 'grant execute on function public.get_peer_average(text, text) to authenticated';
   end if;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 6. 여러 가게·직원 초대 함수 (로그인한 사용자만)
+-- ---------------------------------------------------------------------
+-- 내가 열 수 있는 가게 목록: 내가 주인인 가게 + 직원으로 들어간 가게
+drop function if exists public.my_stores();
+create function public.my_stores()
+returns table (id uuid, store_name text, role text, updated_at timestamptz, created_at timestamptz)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select x.id, x.store_name, x.role, x.updated_at, x.created_at from (
+    select s.id, s.store_name, 'owner'::text as role, s.updated_at, s.created_at
+    from public.stores s
+    where s.owner_id = auth.uid()
+    union all
+    select s.id, s.store_name, m.role, s.updated_at, s.created_at
+    from public.store_members m
+    join public.stores s on s.id = m.store_id
+    where m.user_id = auth.uid() and s.owner_id is distinct from auth.uid()
+  ) x
+  order by (x.role = 'owner') desc, x.created_at
+$$;
+
+-- 초대 코드 만들기 (가게 주인만). 헷갈리는 글자(0·O·1·I)를 뺀 10자리, 7일 동안 한 번만
+drop function if exists public.create_store_invite(uuid, text);
+create function public.create_store_invite(p_store uuid, p_role text)
+returns table (code text, role text, expires_at timestamptz)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  alphabet constant text := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  -- gen_random_uuid()의 바이트 중 버전·변형 표시가 없는(완전히 무작위인) 자리만 사용
+  pos constant int[] := array[0, 1, 2, 3, 4, 5, 16, 17, 18, 19];
+  b bytea;
+  v_code text;
+  v_exp timestamptz;
+  i int;
+begin
+  if auth.uid() is null then
+    raise exception '로그인이 필요해요' using errcode = '42501';
+  end if;
+  if p_role is null or p_role not in ('editor', 'viewer') then
+    raise exception '권한은 editor(고치기) 또는 viewer(보기만)만 고를 수 있어요' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid()) then
+    raise exception '가게 주인만 직원을 초대할 수 있어요' using errcode = '42501';
+  end if;
+  delete from public.store_invites x where x.store_id = p_store and (x.expires_at < now() or x.used_at is not null);
+  if (select count(*) from public.store_invites x where x.store_id = p_store) >= 20 then
+    raise exception '아직 쓰지 않은 초대 코드가 너무 많아요. 안 쓰는 코드를 지운 뒤 다시 만들어 주세요' using errcode = 'check_violation';
+  end if;
+  loop
+    b := decode(replace(gen_random_uuid()::text, '-', ''), 'hex') || decode(replace(gen_random_uuid()::text, '-', ''), 'hex');
+    v_code := '';
+    for i in 1..10 loop
+      v_code := v_code || substr(alphabet, (get_byte(b, pos[i]) % 32) + 1, 1);
+    end loop;
+    exit when not exists (select 1 from public.store_invites x where x.code = v_code);
+  end loop;
+  insert into public.store_invites (code, store_id, role, created_by)
+  values (v_code, p_store, p_role, auth.uid())
+  returning store_invites.expires_at into v_exp;
+  return query select v_code, p_role, v_exp;
+end;
+$$;
+
+-- 초대 코드로 가게에 들어가기. 코드가 없거나 기한이 지났거나 이미 썼으면 같은 오류(어느 쪽인지 알려 주지 않음)
+drop function if exists public.accept_store_invite(text, text);
+create function public.accept_store_invite(p_code text, p_name text default '')
+returns table (store_id uuid, role text, store_name text)
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+#variable_conflict use_column
+declare
+  v_code text := upper(regexp_replace(coalesce(p_code, ''), '[^A-Za-z0-9]', '', 'g'));
+  v public.store_invites%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception '로그인이 필요해요' using errcode = '42501';
+  end if;
+  select * into v from public.store_invites x where x.code = v_code for update;
+  if not found or v.used_at is not null or v.expires_at < now() then
+    raise exception '초대 코드가 맞지 않거나 기한(7일)이 지났어요' using errcode = 'P0002';
+  end if;
+  if exists (select 1 from public.stores s where s.id = v.store_id and s.owner_id = auth.uid()) then
+    raise exception '내 가게의 초대 코드예요. 직원에게 보내 주세요' using errcode = '22023';
+  end if;
+  insert into public.store_members as m (store_id, user_id, role, member_name)
+  values (v.store_id, auth.uid(), v.role, left(btrim(coalesce(p_name, '')), 30))
+  on conflict (store_id, user_id) do update set role = excluded.role, member_name = excluded.member_name;
+  update public.store_invites x set used_by = auth.uid(), used_at = now() where x.code = v.code;
+  return query select s.id, v.role, s.store_name from public.stores s where s.id = v.store_id;
+end;
+$$;
+
+-- 직원 목록 (가게 주인만)
+drop function if exists public.store_member_list(uuid);
+create function public.store_member_list(p_store uuid)
+returns table (user_id uuid, member_name text, role text, created_at timestamptz)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select m.user_id, m.member_name, m.role, m.created_at
+  from public.store_members m
+  where m.store_id = p_store
+    and exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid())
+  order by m.created_at
+$$;
+
+-- 아직 쓰지 않은 초대 코드 (가게 주인만)
+drop function if exists public.store_invite_list(uuid);
+create function public.store_invite_list(p_store uuid)
+returns table (code text, role text, expires_at timestamptz)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select x.code, x.role, x.expires_at
+  from public.store_invites x
+  where x.store_id = p_store and x.used_at is null and x.expires_at >= now()
+    and exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid())
+  order by x.created_at
+$$;
+
+-- 초대 코드 지우기 (가게 주인만)
+drop function if exists public.cancel_store_invite(uuid, text);
+create function public.cancel_store_invite(p_store uuid, p_code text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if not exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid()) then
+    raise exception '가게 주인만 초대 코드를 지울 수 있어요' using errcode = '42501';
+  end if;
+  delete from public.store_invites x where x.store_id = p_store and x.code = p_code;
+end;
+$$;
+
+-- 직원 권한 바꾸기 (가게 주인만)
+drop function if exists public.set_store_member_role(uuid, uuid, text);
+create function public.set_store_member_role(p_store uuid, p_user uuid, p_role text)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if p_role is null or p_role not in ('editor', 'viewer') then
+    raise exception '권한은 editor(고치기) 또는 viewer(보기만)만 고를 수 있어요' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid()) then
+    raise exception '가게 주인만 권한을 바꿀 수 있어요' using errcode = '42501';
+  end if;
+  update public.store_members m set role = p_role where m.store_id = p_store and m.user_id = p_user;
+end;
+$$;
+
+-- 직원 내보내기(가게 주인) 또는 스스로 나가기(직원 본인)
+drop function if exists public.remove_store_member(uuid, uuid);
+create function public.remove_store_member(p_store uuid, p_user uuid)
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+begin
+  if auth.uid() is null then
+    raise exception '로그인이 필요해요' using errcode = '42501';
+  end if;
+  if not (p_user = auth.uid() or exists (select 1 from public.stores s where s.id = p_store and s.owner_id = auth.uid())) then
+    raise exception '가게 주인만 직원을 내보낼 수 있어요' using errcode = '42501';
+  end if;
+  delete from public.store_members m where m.store_id = p_store and m.user_id = p_user;
+end;
+$$;
+
+-- 권한: 로그인한 사용자만 호출 (anon·public 불가)
+do $$
+declare
+  f text;
+begin
+  foreach f in array array[
+    'public.my_stores()',
+    'public.create_store_invite(uuid, text)',
+    'public.accept_store_invite(text, text)',
+    'public.store_member_list(uuid)',
+    'public.store_invite_list(uuid)',
+    'public.cancel_store_invite(uuid, text)',
+    'public.set_store_member_role(uuid, uuid, text)',
+    'public.remove_store_member(uuid, uuid)'
+  ] loop
+    execute 'revoke all on function ' || f || ' from public';
+    if exists (select 1 from pg_roles where rolname = 'anon') then
+      execute 'revoke all on function ' || f || ' from anon';
+    end if;
+    if exists (select 1 from pg_roles where rolname = 'authenticated') then
+      execute 'grant execute on function ' || f || ' to authenticated';
+    end if;
+  end loop;
 end $$;
 
 -- 끝. 확인: select * from public.get_peer_average('일식', '돈카츠류');  (SQL Editor에서는 '내 가게' 제외 없이 계산됨)

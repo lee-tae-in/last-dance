@@ -27,6 +27,18 @@ const SUPABASE_LIKE_SETUP = `
 
 const STORE_COLS = new Set(['id', 'owner_id', 'store_name', 'app_state', 'share_consent', 'consent_updated_at', 'updated_at', 'created_at']);
 
+// 브라우저가 부를 수 있는 함수와 인자 이름 (PostgREST처럼 이름으로 넘김)
+const RPCS = {
+  get_peer_average: ['p_major', 'p_minor'],
+  my_stores: [],
+  create_store_invite: ['p_store', 'p_role'],
+  accept_store_invite: ['p_code', 'p_name'],
+  store_member_list: ['p_store'],
+  store_invite_list: ['p_store'],
+  cancel_store_invite: ['p_store', 'p_code'],
+  set_store_member_role: ['p_store', 'p_user', 'p_role'],
+  remove_store_member: ['p_store', 'p_user']
+};
 function colList(s) {
   const list = String(s || '*').split(',').map(x => x.trim()).filter(Boolean);
   if (list.length === 1 && list[0] === '*') return '*';
@@ -71,6 +83,9 @@ export async function createSupabaseSim(schemaPath) {
       const keys = Object.keys(q.values);
       keys.forEach(k => colList(k));
       sql = `update public.stores set ${keys.map(k => `"${k}" = ${p(q.values[k])}`).join(', ')}${whereSql}${ret}`;
+    } else if (q.kind === 'delete') {
+      if (!where.length) throw new Error('조건 없는 삭제 금지');
+      sql = `delete from public.stores${whereSql}${ret}`;
     } else throw new Error('지원하지 않는 요청: ' + q.kind);
     const rows = (await db.query(sql, params)).rows.map(plain);
     if (q.single === 'single') {
@@ -96,8 +111,10 @@ export async function createSupabaseSim(schemaPath) {
         try {
           if (req.kind === 'query') return await runQuery(req.q);
           if (req.kind === 'rpc') {
-            if (req.fn !== 'get_peer_average') throw new Error('지원하지 않는 함수: ' + req.fn);
-            const r = await db.query('select * from public.get_peer_average($1, $2)', [req.args.p_major, req.args.p_minor]);
+            const argNames = RPCS[req.fn];
+            if (!argNames) throw new Error('지원하지 않는 함수: ' + req.fn);
+            const args = req.args || {};
+            const r = await db.query(`select * from public.${req.fn}(${argNames.map((n, i) => `${n} => $${i + 1}`).join(', ')})`, argNames.map(n => args[n] === undefined ? null : args[n]));
             return { data: r.rows.map(plain), error: null };
           }
           throw new Error('알 수 없는 요청');

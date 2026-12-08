@@ -1,6 +1,6 @@
 // supabase/schema.sql 검증: PGlite(브라우저·Node용 PostgreSQL)로 실제 SQL을 실행합니다.
 // Supabase의 auth 스키마·역할(anon, authenticated, service_role)과 기본 권한을 흉내 낸 뒤
-// RLS(소유자만), 집계 전용 함수(가게별 동일 비중), 제외 규칙, 동의 철회, 조사 기록 연결을 확인합니다.
+// RLS(소유자·직원), 여러 가게·직원 초대, 집계 전용 함수(가게별 동일 비중), 제외 규칙, 동의 철회, 조사 기록 연결을 확인합니다.
 // 실행: node db.test.mjs
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -121,7 +121,9 @@ check('A가 B 가게 수정 → 0행 변경', (await tryQuery('update public.sto
 check('A가 B 가게 삭제 → 0행 삭제', (await tryQuery('delete from public.stores where id = $1', [storeB])).affected, 0);
 check('A가 다른 계정 소유로 가게 추가 → RLS가 거부',
   /row-level security/.test((await tryQuery('insert into public.stores (owner_id) values ($1)', [U.demo])).error || ''), true);
-check('계정당 가게 1개 (두 번째 추가 거부)', (await tryQuery('insert into public.stores (store_name) values ($1)', ['둘째'])).ok, false);
+const second = await tryQuery('insert into public.stores (store_name) values ($1) returning id', ['둘째']);
+check('두 번째 가게(2호점) 추가 가능', second.ok, true);
+await db.query('delete from public.stores where id = $1', [second.rows[0].id]);
 await db.query('update public.stores set owner_id = $1, survey_store_key = $2, is_demo = true where id = $3', [U.b, 'S999', storeA]);
 await asAdmin();
 const guarded = (await db.query('select owner_id, survey_store_key, is_demo from public.stores where id = $1', [storeA])).rows[0];
@@ -253,6 +255,95 @@ check('보통 크기는 저장됨', (await tryQuery('update public.stores set ap
 check('로그인 사용자는 내부 설정 함수 호출 불가', (await tryQuery('select private.peer_min_stores()')).ok, false);
 await asUser(null);
 check('anon도 내부 설정 함수 호출 불가', (await tryQuery('select private.peer_min_stores()')).ok, false);
+
+/* ---------- 10. 여러 가게·직원 초대 ---------- */
+section('10. 여러 가게(2호점) · 직원 초대(고치기/보기만) · 덮어쓰기 확인');
+const W = {
+  owner: '00000000-0000-4000-8000-0000000000f2',
+  ed: '00000000-0000-4000-8000-0000000000f3',
+  view: '00000000-0000-4000-8000-0000000000f4',
+  other: '00000000-0000-4000-8000-0000000000f5'
+};
+await asAdmin();
+for (const id of Object.values(W)) await db.query('insert into auth.users(id) values ($1)', [id]);
+const rpc1 = async (uid, sql, params) => { await asUser(uid); return tryQuery(sql, params); };
+await asUser(W.owner);
+const o1 = (await db.query(`insert into public.stores (store_name, app_state) values ('본점', '{"menus":[]}') returning id, updated_at`)).rows[0];
+const o2 = (await tryQuery(`insert into public.stores (store_name, app_state) values ('2호점', '{}') returning id`));
+check('한 계정에 가게 2개(2호점) 만들기 가능', o2.ok, true);
+for (let i = 3; i <= 5; i++) await db.query(`insert into public.stores (store_name) values ($1)`, [i + '호점']);
+const sixth = await tryQuery(`insert into public.stores (store_name) values ('6호점')`);
+check('6번째 가게는 거부 (계정당 5개까지)', /5개까지/.test(sixth.error || ''), true);
+await db.query(`delete from public.stores where store_name in ('3호점', '4호점', '5호점')`);
+check('my_stores: 주인은 가게 2개 (owner)', (await db.query('select store_name, role from public.my_stores()')).rows.map(r => [r.store_name, r.role]), [['본점', 'owner'], ['2호점', 'owner']]);
+check('updated_at은 밀리초까지만 (덮어쓰기 비교용)', Number((await db.query('select extract(microseconds from updated_at)::bigint % 1000 as r from public.stores where id = $1', [o1.id])).rows[0].r), 0);
+
+check('주인이 아니면 초대 코드 못 만듦', /가게 주인만/.test((await rpc1(W.other, `select * from public.create_store_invite($1, 'editor')`, [o1.id])).error || ''), true);
+check('권한은 editor·viewer만', (await rpc1(W.owner, `select * from public.create_store_invite($1, 'admin')`, [o1.id])).ok, false);
+const inv = (await rpc1(W.owner, `select * from public.create_store_invite($1, 'editor')`, [o1.id])).rows[0];
+check('초대 코드: 헷갈리는 글자 없는 10자리', /^[A-HJ-NP-Z2-9]{10}$/.test(inv.code), true);
+check('초대 코드 기한 7일', Math.round((new Date(inv.expires_at) - Date.now()) / 864e5), 7);
+check('초대 코드 표는 직접 못 읽음(주인도)', (await rpc1(W.owner, 'select * from public.store_invites')).ok, false);
+check('직원 표에 직접 추가 못 함', (await rpc1(W.other, `insert into public.store_members (store_id, user_id, role) values ($1, $2, 'editor')`, [o1.id, W.other])).ok, false);
+check('초대 전: 다른 사람은 가게 안 보임', (await rpc1(W.ed, 'select id from public.stores')).rows.length, 0);
+const typed = inv.code.slice(0, 5).toLowerCase() + '-' + inv.code.slice(5);
+const acc = (await rpc1(W.ed, `select * from public.accept_store_invite($1, $2)`, [typed, '김직원'])).rows[0];
+check('소문자·하이픈으로 적어도 들어감 → 본점·고치기', [acc.store_id === o1.id, acc.role, acc.store_name], [true, 'editor', '본점']);
+check('같은 코드 두 번째 사용 거부', /맞지 않거나/.test((await rpc1(W.other, `select * from public.accept_store_invite($1, '')`, [inv.code])).error || ''), true);
+check('없는 코드 거부(같은 문구)', /맞지 않거나/.test((await rpc1(W.other, `select * from public.accept_store_invite('ZZZZZZZZZZ', '')`)).error || ''), true);
+await asUser(W.ed);
+check('고치기 직원: 본점만 보임', (await db.query('select store_name from public.stores')).rows.map(r => r.store_name), ['본점']);
+check('고치기 직원: my_stores에 editor로', (await db.query('select store_name, role from public.my_stores()')).rows.map(r => [r.store_name, r.role]), [['본점', 'editor']]);
+check('고치기 직원: 내용 저장 가능', (await tryQuery(`update public.stores set app_state = '{"menus":[],"storeName":"본점"}' where id = $1`, [o1.id])).affected, 1);
+await db.query('update public.stores set share_consent = true where id = $1', [o1.id]);
+check('고치기 직원이 동의를 바꿔도 그대로(주인만)', (await db.query('select share_consent from public.stores where id = $1', [o1.id])).rows[0].share_consent, false);
+check('고치기 직원: 가게 삭제 불가', (await tryQuery('delete from public.stores where id = $1', [o1.id])).affected, 0);
+check('고치기 직원: 2호점은 안 보임', (await db.query('select id from public.stores where id = $1', [o2.rows[0].id])).rows.length, 0);
+check('고치기 직원: 주인 이름으로 가게 추가 불가', (await tryQuery('insert into public.stores (owner_id) values ($1)', [W.owner])).ok, false);
+
+const invV = (await rpc1(W.owner, `select * from public.create_store_invite($1, 'viewer')`, [o1.id])).rows[0];
+await rpc1(W.view, `select * from public.accept_store_invite($1, '박직원')`, [invV.code]);
+await asUser(W.view);
+check('보기만 직원: 가게는 보임', (await db.query('select store_name from public.stores')).rows.length, 1);
+check('보기만 직원: 저장하면 0행(거부)', (await tryQuery(`update public.stores set store_name = '해킹' where id = $1`, [o1.id])).affected, 0);
+check('직원 목록: 주인은 2명', (await rpc1(W.owner, 'select member_name, role from public.store_member_list($1)', [o1.id])).rows.map(r => [r.member_name, r.role]), [['김직원', 'editor'], ['박직원', 'viewer']]);
+check('직원 목록: 직원은 못 봄(빈 목록)', (await rpc1(W.ed, 'select * from public.store_member_list($1)', [o1.id])).rows.length, 0);
+check('권한 바꾸기: 직원은 불가', (await rpc1(W.ed, `select public.set_store_member_role($1, $2, 'editor')`, [o1.id, W.view])).ok, false);
+await rpc1(W.owner, `select public.set_store_member_role($1, $2, 'editor')`, [o1.id, W.view]);
+check('주인이 보기만 → 고치기로 바꾸면 저장 가능', (await rpc1(W.view, `update public.stores set store_name = '본점' where id = $1`, [o1.id])).affected, 1);
+await rpc1(W.owner, `select public.set_store_member_role($1, $2, 'viewer')`, [o1.id, W.view]);
+check('내 가게 초대 코드는 내가 못 씀', /내 가게의 초대 코드/.test((await rpc1(W.owner, `select * from public.accept_store_invite($1, '')`, [(await rpc1(W.owner, `select * from public.create_store_invite($1, 'viewer')`, [o1.id])).rows[0].code])).error || ''), true);
+const old = (await rpc1(W.owner, `select * from public.create_store_invite($1, 'viewer')`, [o1.id])).rows[0];
+await asAdmin();
+await db.query(`update public.store_invites set expires_at = now() - interval '1 minute' where code = $1`, [old.code]);
+check('기한 지난 코드 거부', /기한/.test((await rpc1(W.other, `select * from public.accept_store_invite($1, '')`, [old.code])).error || ''), true);
+const live = (await rpc1(W.owner, `select * from public.store_invite_list($1)`, [o1.id])).rows;
+check('아직 안 쓴 초대 코드만 목록에 (쓴 것·기한 지난 것 빼고 1개)', live.length, 1);
+check('초대 코드 목록: 직원은 못 봄', (await rpc1(W.ed, `select * from public.store_invite_list($1)`, [o1.id])).rows.length, 0);
+await rpc1(W.owner, `select public.cancel_store_invite($1, $2)`, [o1.id, live[0].code]);
+check('초대 코드 지우기', (await rpc1(W.owner, `select * from public.store_invite_list($1)`, [o1.id])).rows.length, 0);
+check('지운 코드로는 못 들어감', (await rpc1(W.other, `select * from public.accept_store_invite($1, '')`, [live[0].code])).ok, false);
+check('직원이 다른 직원 내보내기 불가', (await rpc1(W.ed, 'select public.remove_store_member($1, $2)', [o1.id, W.view])).ok, false);
+await rpc1(W.view, 'select public.remove_store_member($1, $2)', [o1.id, W.view]);
+check('직원 스스로 나가기 → 가게 안 보임', (await rpc1(W.view, 'select id from public.stores')).rows.length, 0);
+await rpc1(W.owner, 'select public.remove_store_member($1, $2)', [o1.id, W.ed]);
+check('주인이 내보내면 → 가게 안 보임·저장 0행', [(await rpc1(W.ed, 'select id from public.stores')).rows.length, (await rpc1(W.ed, `update public.stores set store_name = 'x' where id = $1`, [o1.id])).affected], [0, 0]);
+
+await asUser(W.owner);
+const t0 = (await db.query('select updated_at from public.stores where id = $1', [o1.id])).rows[0].updated_at;
+const iso = new Date(t0).toISOString();
+check('덮어쓰기 확인: 마지막으로 본 시각과 같으면 저장(1행)', (await db.query(`update public.stores set store_name = '본점 A' where id = $1 and updated_at = $2`, [o1.id, iso])).affectedRows, 1);
+check('덮어쓰기 확인: 그사이 바뀌었으면 0행(앱이 경고)', (await db.query(`update public.stores set store_name = '본점 B' where id = $1 and updated_at = $2`, [o1.id, iso])).affectedRows, 0);
+
+// 직원으로 들어간 가게는 다른 가게 평균에서 '내 가게'처럼 제외
+const before = await peer(W.other, '일식', '돈카츠류');
+const invB = (await rpc1(U.b, `select * from public.create_store_invite($1, 'viewer')`, [storeB])).rows[0];
+await rpc1(W.other, `select * from public.accept_store_invite($1, '')`, [invB.code]);
+const after = await peer(W.other, '일식', '돈카츠류');
+check('직원으로 들어간 가게는 평균에서 제외 (가게 수 −1)', after.stores, before.stores - 1);
+await asUser(null);
+check('anon: 가게 목록 함수 호출 불가', (await tryQuery('select * from public.my_stores()')).ok, false);
+check('anon: 초대 코드 사용 불가', (await tryQuery(`select * from public.accept_store_invite('AAAAAAAAAA', '')`)).ok, false);
 
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 await db.close();
