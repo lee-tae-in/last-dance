@@ -142,5 +142,32 @@ const be2 = C.breakEven(3000000, wm.margin, 25);
 check('하루 28.57 → 29, 한 달 29 × 25 = 725', [be2.daily, be2.monthly], [29, 725]);
 check('하루 28.57 → 29', be2.daily, 29);
 
+/* 6. 추천 판매가 */
+section('6. 추천 판매가 (목표 원가율을 맞추는 가장 낮은 판매가)');
+check('재료비 4,000원 · 목표 35% → 11,428.6 → 100원 단위 올림 11,500원', C.suggestPrice(4000, 35), 11500);
+check('11,500원이면 원가율이 목표 이하', 4000 / 11500 * 100 <= 35, true);
+check('11,400원이면 목표를 넘음(그래서 11,500원)', 4000 / 11400 * 100 > 35, true);
+check('나누어떨어지면 그대로: 4,000원 · 40% → 10,000원', C.suggestPrice(4000, 40), 10000);
+check('500원 단위도 가능', C.suggestPrice(4000, 35, 500), 11500);
+check('재료비 0원 → 추천 안 함', C.suggestPrice(0, 35), null);
+check('목표 0% → 추천 안 함', C.suggestPrice(4000, 0), null);
+check('목표 100% 초과 → 추천 안 함', C.suggestPrice(4000, 120), null);
+
+/* 7. 한 달 예상 이익 */
+section('7. 한 달 예상 이익');
+const pf = C.monthlyProfit([
+  { price: 8000, cost: 4000, monthly: 250, complete: true },
+  { price: 4000, cost: 1500, monthly: 120, complete: true },
+  { price: 9000, cost: 3000, monthly: null, complete: true },
+  { price: 9000, cost: 0, monthly: 100, complete: false }
+], 3730000);
+check('매출 = 8,000×250 + 4,000×120', pf.revenue, 2480000);
+check('재료비 = 4,000×250 + 1,500×120', pf.material, 1180000);
+check('이익 = (2,480,000 − 1,180,000) − 3,730,000', pf.profit, -2430000);
+check('판매량 안 적은 메뉴 1개·계산 덜 된 메뉴 1개는 빠짐', [pf.included.length, pf.noSales.length, pf.incomplete.length], [2, 1, 1]);
+check('판매량 0그릇은 포함(이익 0)', C.monthlyProfit([{ price: 8000, cost: 4000, monthly: 0, complete: true }], 0).profit, 0);
+check('판매량이 하나도 없으면 계산 안 함', C.monthlyProfit([{ price: 8000, cost: 4000, monthly: null, complete: true }], 100).ok, false);
+check('남는 금액 합계 = 고정비이면 이익 0', C.monthlyProfit([{ price: 8000, cost: 3000, monthly: 600, complete: true }], 3000000).profit, 0);
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

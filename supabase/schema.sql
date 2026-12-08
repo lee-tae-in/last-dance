@@ -139,7 +139,7 @@ create table if not exists public.survey_records (
   source           text not null,                 -- 출처 (예: 매장 방문·메뉴판, 배달앱 메뉴 화면)
   store_key        text not null,                 -- 가게 식별자 (예: S001). 가게 이름은 넣지 않음
   menu_name        text not null,                 -- 메뉴 이름
-  major_category   text not null,                 -- 대분류 (한식·분식·일식·중식·양식)
+  major_category   text not null,                 -- 대분류 (한식·분식·일식·중식·양식·디저트·기타)
   minor_category   text not null,                 -- 소분류 (예: 돈카츠류)
   menu_price       numeric(12, 2),                -- 판매가(원)
   ingredient_cost  numeric(12, 2),                -- 한 그릇 재료비(원). 공개 시세 추정 또는 사장님 제공

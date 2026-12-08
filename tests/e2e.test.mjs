@@ -339,6 +339,85 @@ try {
   await nav(page, '#/demo/menu/demo-roskatsu');
   await expectText(page, '#v-cost', '4,480원', '예시 초기화 → 4,480원');
 
+  section('A12-1. 추천 판매가 (목표 원가율 35%)');
+  await expectText(page, '#suggest-price', /12,800원.*이상.*지금보다 4,800원 더/, '4,480원 ÷ 35% = 12,800원 추천');
+  await page.getByRole('button', { name: '12,800원으로 바꾸기' }).click();
+  await expectText(page, '#v-price', '12,800원', '추천가 적용 → 판매가 12,800원');
+  await expectText(page, '#v-rate', '35%', '추천가 적용 → 원가율 35%');
+  await expectText(page, '#suggest-price', /지키고 있어요/, '적용 뒤에는 목표를 지킨다고 안내');
+  await page.locator('#toasts').getByRole('button', { name: '되돌리기' }).click();
+  await expectText(page, '#v-price', '8,000원', '되돌리기 → 8,000원');
+  await page.getByRole('button', { name: '판매가 바꾸기' }).click();
+  await expectText(page, '#pf-preview', /추천 판매가: 12,800원 이상/, '판매가 바꾸기 시트에도 추천가');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+
+  section('A12-2. 홈에서 확인할 메뉴');
+  await nav(page, '#/demo/home');
+  await expectText(page, '#home-alerts', /확인할 메뉴 \d+개/, '확인할 메뉴 카드');
+  check('목표를 넘은 로스카츠가 보임', await textOf(page, '#home-alerts'), /로스카츠[\s\S]*목표 초과[\s\S]*원가율 56%/);
+  check('메뉴 원가 카드에 확인할 메뉴 수', await textOf(page, '.home-card:has-text("메뉴 원가") .hc-sub'), /메뉴 4개 · 확인할 메뉴 \d+개/);
+  check('손익분기점 카드에 한 달 예상 이익', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익/);
+  await page.locator('#home-alerts a', { hasText: '로스카츠' }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
+  check('누르면 그 메뉴로 이동', true, true);
+
+  section('A12-3. 메뉴 목록 정렬·검색');
+  await nav(page, '#/demo/menus');
+  await expectText(page, '#menu-count', '메뉴 4개', '메뉴 수');
+  await page.selectOption('#menu-sort', 'rate-desc');
+  const rates = await page.$$eval('#menu-list .mc-rate b', els => els.map(e => parseFloat(e.textContent)).filter(n => !isNaN(n)));
+  check('원가율 높은 순으로 정렬', rates.length >= 2 && rates.every((v, i) => i === 0 || rates[i - 1] >= v), true);
+  await page.selectOption('#menu-sort', 'rate-asc');
+  const ratesAsc = await page.$$eval('#menu-list .mc-rate b', els => els.map(e => parseFloat(e.textContent)).filter(n => !isNaN(n)));
+  check('원가율 낮은 순으로 정렬', ratesAsc.every((v, i) => i === 0 || ratesAsc[i - 1] <= v), true);
+  await page.fill('#menu-search', '카츠');
+  await expectText(page, '#menu-count', '메뉴 4개 중 2개', '‘카츠’ 검색 → 2개');
+  check('검색 결과는 로스카츠·히레카츠', (await page.$$eval('#menu-list .li-title', els => els.map(e => e.textContent))).sort(), ['로스카츠', '히레카츠']);
+  check('입력하는 동안 검색 칸 포커스 유지', await page.evaluate(() => document.activeElement && document.activeElement.id), 'menu-search');
+  await page.fill('#menu-search', '일식');
+  await expectText(page, '#menu-count', '메뉴 4개 중 3개', '분류(일식)로도 찾기');
+  await page.fill('#menu-search', '없는메뉴');
+  await expectText(page, '#menu-list', /‘없는메뉴’에 맞는 메뉴가 없어요/, '검색 결과 없음 안내');
+  await page.fill('#menu-search', '');
+  await page.selectOption('#menu-sort', 'order');
+  await expectText(page, '#menu-count', '메뉴 4개', '검색 지우면 전체');
+
+  section('A12-4. 한 달 예상 이익');
+  await nav(page, '#/demo/bep');
+  const expProfit = () => page.evaluate(() => {
+    const st = window.__LW_DEBUG__.Data.demo, C = window.CostCalc, map = C.indexById(st.ingredients);
+    let g = 0;
+    for (const m of st.menus) { const k = C.menuCost(m, map), ms = C.monthlySales(m, st.operatingDays); if (k.complete && ms !== null) g += k.margin * ms; }
+    return g - st.fixedCosts.reduce((s, f) => s + (Number(f.amount) || 0), 0);
+  });
+  const fmtSigned = n => (n < 0 ? '−' : '') + Math.round(Math.abs(n)).toLocaleString('ko-KR') + '원';
+  const p0 = await expProfit();
+  await expectText(page, '#pf-profit', fmtSigned(p0), '예상 이익 = Σ(남는 금액 × 월 판매량) − 고정비');
+  await expectText(page, '#pf-fixed', '3,730,000원', '고정비 합계');
+  check('판매량 안 적은 물냉면은 빠졌다고 안내', await textOf(page, '#profit-result'), /판매량을 안 적은 메뉴는 빠져 있어요: 물냉면/);
+  await page.fill('#fc-fc-rent', '0');
+  await expectText(page, '#pf-profit', fmtSigned(p0 + 1200000), '고정비를 바꾸면 바로 다시 계산');
+  await expectText(page, '#pf-fixed', '2,530,000원', '고정비 합계도 다시 계산');
+
+  section('A12-5. 메뉴 복사해서 새로 만들기');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await page.getByRole('button', { name: '이 메뉴 복사해서 새로 만들기' }).click();
+  await page.waitForFunction(() => /^#\/demo\/menu\/[^/]+\/edit$/.test(location.hash) && !location.hash.includes('demo-roskatsu'));
+  check('복사본 이름', await page.inputValue('#mf-name'), '로스카츠 복사');
+  check('이름 칸에 바로 커서', await page.evaluate(() => document.activeElement && document.activeElement.id), 'mf-name');
+  await page.fill('#mf-name', '치즈카츠');
+  await page.getByRole('button', { name: '바꾼 내용 저장하기' }).click();
+  await expectText(page, 'h1', '치즈카츠', '복사본 저장');
+  await expectText(page, '#v-cost', '4,480원', '재료가 그대로 복사됨 → 같은 재료비');
+  check('판매량은 비워 둠', await page.inputValue('#sales-input'), '');
+  check('원본은 그대로', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.menus.map(m => m.name)), ['로스카츠', '치즈카츠', '히레카츠', '물냉면', '미니 우동']);
+  check('줄 id는 새로 만듦', await page.evaluate(() => { const ms = window.__LW_DEBUG__.Data.demo.menus; return ms[1].items.every((it, i) => it.id !== ms[0].items[i].id); }), true);
+  await nav(page, '#/demo/settings');
+  await page.getByRole('button', { name: '예시 가게 처음 상태로 되돌리기' }).click();
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+
   section('A13. 휴대폰 폭(360px) 가로 스크롤 없음 · 다크 모드');
   await page.setViewportSize({ width: 360, height: 740 });
   const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home'];
@@ -666,6 +745,25 @@ try {
   await p2.selectOption('#mf-minor', '기타 한식');
   await p2.getByRole('button', { name: '메뉴 저장하기' }).click();
   check('총액 비우고 저장 → 오류', await textOf(p2, '#e-quickCost'), '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요');
+  await p2.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
+
+  section('B6-1b. 대분류 기타 → 소분류는 직접 적기');
+  await nav(p2, '#/my/menu/new');
+  await p2.fill('#mf-name', '샐러드볼');
+  await p2.fill('#mf-price', '9000');
+  await p2.selectOption('#mf-major', '디저트');
+  check('디저트 소분류 고르기', await p2.$$eval('#mf-minor option', os => os.map(o => o.value).filter(Boolean)), ['케이크·빵류', '음료·커피류', '빙수·아이스크림류', '기타 디저트']);
+  await p2.selectOption('#mf-major', '기타');
+  check('기타 → 소분류 칸이 글자 입력으로 바뀜', await p2.$eval('#mf-minor', el => el.tagName), 'INPUT');
+  await p2.fill('#mf-quick', '3000');
+  await p2.getByRole('button', { name: '메뉴 저장하기' }).click();
+  check('기타 소분류 비우면 오류', await textOf(p2, '#e-minor'), '소분류를 적어 주세요');
+  await p2.fill('#mf-minor', '  샐러드류 ');
+  await p2.getByRole('button', { name: '메뉴 저장하기' }).click();
+  await p2.waitForFunction(() => /^#\/my\/menu\/[^/]+$/.test(location.hash));
+  await expectText(p2, '#main', /기타 › 샐러드류/, '저장 후 분류 = 기타 › 샐러드류 (앞뒤 공백 정리)');
+  await p2.goBack();
+  await p2.waitForFunction(() => /^#\/my\/menu\/new$|^#\/my\/menu\/[^/]+$/.test(location.hash));
   await p2.evaluate(() => { const k = Object.keys(window.__LW_DEBUG__.App.ui.drafts); k.forEach(x => delete window.__LW_DEBUG__.App.ui.drafts[x]); });
 
   section('B6-2. 많이 쓰는 재료 버튼 · 재료 이름 자동완성');
