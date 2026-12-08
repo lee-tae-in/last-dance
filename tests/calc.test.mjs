@@ -169,5 +169,33 @@ check('판매량 0그릇은 포함(이익 0)', C.monthlyProfit([{ price: 8000, c
 check('판매량이 하나도 없으면 계산 안 함', C.monthlyProfit([{ price: 8000, cost: 4000, monthly: null, complete: true }], 100).ok, false);
 check('남는 금액 합계 = 고정비이면 이익 0', C.monthlyProfit([{ price: 8000, cost: 3000, monthly: 600, complete: true }], 3000000).profit, 0);
 
+/* 8. 공통 비용 */
+section('8. 공통 비용 (그릇당 금액을 재료비에 더함)');
+const cmMap = C.indexById([{ id: 'i1', packSize: 1, packUnit: 'kg', packCount: 1, price: 10000 }]);
+const cmMenu = { name: '돈카츠', price: 10000, items: [{ ingId: 'i1', qty: 300, unit: 'g' }] };
+const noCm = C.menuCost(cmMenu, cmMap);
+check('공통 비용 없으면 그대로: 재료비 3,000원 · 30%', [noCm.cost, noCm.rate, noCm.common], [3000, 30, 0]);
+const withCm = C.menuCost(cmMenu, cmMap, [{ id: 'c1', label: '튀김유', amount: 300 }, { id: 'c2', label: '기본 반찬', amount: 500 }, { id: 'c3', label: '빈 칸', amount: null }]);
+check('재료비 3,000 + 공통 800 = 3,800원', withCm.cost, 3800);
+check('원가율 38%, 남는 금액 6,200원', [withCm.rate, withCm.margin], [38, 6200]);
+check('재료비만(다른 가게 비교용) 3,000원 · 30%', [withCm.ingCost, withCm.ingRate], [3000, 30]);
+check('금액 없는 공통 비용은 빠짐', withCm.commonLines.map(x => x.label), ['튀김유', '기본 반찬']);
+const quickCm = C.menuCost({ name: '김밥', price: 4000, costMode: 'quick', quickCost: 1200 }, cmMap, [{ label: '포장 용기', amount: 200 }]);
+check('총액만 적은 메뉴에도 더함: 1,200 + 200 = 1,400원 · 35%', [quickCm.cost, quickCm.rate, quickCm.ingCost], [1400, 35, 1200]);
+
+/* 9. 효자 메뉴 나누기 */
+section('9. 효자 메뉴 (판매량·남는 금액 평균 기준 4묶음)');
+const quad = C.menuQuadrants([
+  { key: 'A', margin: 5000, monthly: 300 },  // 많이 팔림 · 많이 남음 → 효자
+  { key: 'B', margin: 2000, monthly: 400 },  // 많이 팔림 · 적게 남음
+  { key: 'C', margin: 6000, monthly: 50 },   // 덜 팔림 · 많이 남음
+  { key: 'D', margin: 1000, monthly: 30 }    // 둘 다 낮음
+]);
+check('평균 판매량 195그릇 · 평균 남는 금액 3,500원', [quad.avgSales, quad.avgMargin], [195, 3500]);
+check('묶음: A 효자 · B 많이 팔림 · C 덜 팔림 · D 점검', Object.fromEntries(quad.items.map(x => [x.key, x.group])), { A: 'star', B: 'volume', C: 'gem', D: 'check' });
+check('한 달에 벌어 주는 돈 순서: A 150만 · B 80만 · C 30만 · D 3만', quad.items.map(x => [x.key, x.earn]), [['A', 1500000], ['B', 800000], ['C', 300000], ['D', 30000]]);
+check('남는 금액 0원 이하는 많이 팔려도 점검', C.menuQuadrants([{ key: 'X', margin: -100, monthly: 500 }, { key: 'Y', margin: 3000, monthly: 10 }]).items.find(x => x.key === 'X').group, 'check');
+check('메뉴가 1개면 나누지 않음', C.menuQuadrants([{ margin: 1000, monthly: 10 }]).ok, false);
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

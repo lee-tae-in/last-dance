@@ -4,6 +4,7 @@
 // - 마지막에 jsDelivr의 실제 supabase-js(SRI 무결성 검사 포함)를 불러와 카카오 로그인 요청 주소를 확인합니다.
 // 실행: node e2e.test.mjs   (Chrome 경로가 다르면 CHROME_PATH 환경 변수로 지정)
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -69,6 +70,39 @@ async function waitUntil(page, fn, arg, timeout = 15000) {
     await page.waitForTimeout(100);
   }
   throw new Error('시간 초과: ' + fn.toString().slice(0, 100));
+}
+/* 엑셀이 저장한 것처럼 압축(deflate)하고 공유 문자열(sharedStrings)을 쓴 .xlsx 만들기 */
+function excelLikeXlsx(rows) {
+  const strings = [], idx = new Map();
+  const si = v => { if (!idx.has(v)) { idx.set(v, strings.length); strings.push(v); } return idx.get(v); };
+  const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const col = i => String.fromCharCode(65 + i);
+  const sheet = '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>' +
+    rows.map((r, ri) => `<row r="${ri + 1}">` + r.map((v, ci) => typeof v === 'number' ? `<c r="${col(ci)}${ri + 1}"><v>${v}</v></c>` : v === '' ? '' : `<c r="${col(ci)}${ri + 1}" t="s"><v>${si(v)}</v></c>`).join('') + '</row>').join('') +
+    '</sheetData></worksheet>';
+  const files = {
+    '[Content_Types].xml': '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
+    'xl/workbook.xml': '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="메뉴 원가" sheetId="1" r:id="rId1"/><sheet name="재료" sheetId="2" r:id="rId2"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="x" Target="/xl/worksheets/sheet2.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>메뉴</t></is></c></row></sheetData></worksheet>',
+    'xl/worksheets/sheet2.xml': sheet
+  };
+  files['xl/sharedStrings.xml'] = '<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' + strings.map(v => `<si><r><t>${esc(v.slice(0, 1))}</t></r><r><t>${esc(v.slice(1))}</t></r></si>`).join('') + '</sst>';
+  const local = [], central = [];
+  let off = 0;
+  for (const [name, text] of Object.entries(files)) {
+    const nb = Buffer.from(name), raw = Buffer.from(text), data = zlib.deflateRawSync(raw), crc = zlib.crc32(raw);
+    const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(0x0800, 6); lh.writeUInt16LE(8, 8);
+    lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nb.length, 26);
+    local.push(lh, nb, data);
+    const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6); ch.writeUInt16LE(0x0800, 8); ch.writeUInt16LE(8, 10);
+    ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nb.length, 28); ch.writeUInt32LE(off, 42);
+    central.push(ch, nb);
+    off += 30 + nb.length + data.length;
+  }
+  const cd = Buffer.concat(central), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(Object.keys(files).length, 8); end.writeUInt16LE(Object.keys(files).length, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+  return Buffer.concat([...local, cd, end]);
 }
 const pageErrors = [];
 function watch(page, label) {
@@ -418,9 +452,142 @@ try {
   await page.click('.sheet [data-act="confirm-yes"]');
   await page.waitForFunction(() => !document.querySelector('.sheet'));
 
+  section('A12-6. 공통 비용 (그릇당)');
+  await nav(page, '#/demo/ingredients');
+  await page.getByRole('button', { name: '공통 비용 추가' }).click();
+  await page.locator('.sheet [data-act="common-preset"]', { hasText: '기본 반찬' }).click();
+  check('자주 쓰는 비용 버튼 → 이름 채움', await page.inputValue('#cf-label'), '기본 반찬');
+  await page.fill('#cf-amount', '500');
+  await page.uncheck('#cm-demo-udon');
+  await page.click('#common-form button[type="submit"]');
+  await toastHas(page, /기본 반찬.*저장했어요.*메뉴 3개.*500원/, '저장 안내: 고른 메뉴 3개');
+  await expectText(page, '#common-list', /기본 반찬 · 500원[\s\S]*메뉴 3개/, '공통 비용 목록');
+  const ccId = await page.evaluate(() => window.__LW_DEBUG__.Data.demo.commonCosts[0].id);
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await expectText(page, '#v-cost', '4,980원', '로스카츠 재료비 4,480 + 기본 반찬 500 = 4,980원');
+  await expectText(page, '#v-common-note', '공통 비용 500원 포함', '재료비 칸에 공통 비용 안내');
+  check('재료별 금액 아래 공통 비용 줄', await textOf(page, '#common-lines'), /기본 반찬[\s\S]*500원/);
+  await expectText(page, '#v-sum', '4,980원', '합계 줄도 공통 비용 포함');
+  check('원가율도 다시 계산 (4,980 ÷ 8,000)', await textOf(page, '#v-rate'), /^62\.\d%$/);
+  await page.click('#peer-switch');
+  await expectText(page, '#cmp-body', /공통 비용 뺀 재료비 기준/, '다른 가게와는 재료비만으로 비교');
+  check('다른 가게 비교의 내 원가율은 56%', await textOf(page, '#cmp-body'), /내 메뉴 원가율\s*56%/);
+  await page.click('#peer-switch');
+  await nav(page, '#/demo/menu/demo-udon');
+  check('뺀 메뉴(미니 우동)에는 안 들어감', await page.locator('#v-common-note').count(), 0);
+  await nav(page, '#/demo/menu/demo-udon/edit');
+  check('메뉴 수정 화면: 공통 비용 체크 꺼짐', await page.isChecked('#mc-' + ccId), false);
+  const udonCost = await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo, C = window.CostCalc; return C.menuCost(st.menus.find(m => m.id === 'demo-udon'), C.indexById(st.ingredients)).cost; });
+  await page.check('#mc-' + ccId);
+  await expectText(page, '#draft-summary', /공통 비용 500원 포함/, '체크하면 미리 보기에 바로 반영');
+  await page.getByRole('button', { name: '바꾼 내용 저장하기' }).click();
+  await expectText(page, '#v-cost', Math.round(udonCost + 500).toLocaleString('ko-KR') + '원', '저장하면 미니 우동에도 500원 더함');
+  check('메뉴에서 넣으면 빼는 목록에서 지움', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.commonCosts[0].except), []);
+  await nav(page, '#/demo/menu/new');
+  check('새 메뉴에는 처음부터 체크(앞으로 새 메뉴에도 넣기)', await page.isChecked('#mc-' + ccId), true);
+  await nav(page, '#/demo/ingredients');
+  await page.getByRole('button', { name: '기본 반찬 삭제' }).click();
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await toastHas(page, /공통 비용을 삭제했어요/, '삭제 안내');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  await expectText(page, '#v-cost', '4,480원', '삭제하면 원래 재료비');
+
+  section('A12-7. 재료 가격 한꺼번에 고치기');
+  await nav(page, '#/demo/ingredients');
+  await page.getByRole('link', { name: '가격 한꺼번에 고치기' }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients/prices');
+  await page.fill('#bp-d-loin', '13000');
+  await expectText(page, '#bulk-preview', /바꿀 재료 1개[\s\S]*돼지 등심 12,000원 → 13,000원[\s\S]*로스카츠[\s\S]*4,480원 → 4,630원[\s\S]*\+150원/, '미리 보기: 등심 +1,000원 → 로스카츠 +150원');
+  check('저장 전에는 그대로', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(i => i.id === 'd-loin').price), 12000);
+  await page.fill('#bp-d-egg', '0');
+  await page.getByRole('button', { name: '저장하기', exact: true }).click();
+  await toastHas(page, /계란의 가격을 0보다 큰 숫자로/, '잘못 적은 가격은 저장 안 함');
+  check('잘못 적은 칸으로 이동', await page.evaluate(() => document.activeElement.id), 'bp-d-egg');
+  await page.fill('#bp-d-egg', '9,000');
+  await page.getByRole('button', { name: '저장하기', exact: true }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients');
+  await toastHas(page, /재료 1개 가격을 바꿨어요. 메뉴 1개의 원가를 다시 계산했어요/, '한 번에 저장');
+  check('등심 13,000원 · 실제 구매가로 표시', await page.evaluate(() => { const i = window.__LW_DEBUG__.Data.demo.ingredients.find(x => x.id === 'd-loin'); return [i.price, i.priceKind]; }), [13000, 'actual']);
+  check('안 바꾼 계란은 추정가 그대로', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(x => x.id === 'd-egg').priceKind), 'estimate');
+  await page.locator('#toasts').getByRole('button', { name: '되돌리기' }).click();
+  check('되돌리기 → 12,000원', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(x => x.id === 'd-loin').price), 12000);
+
+  section('A12-8. 효자 메뉴 (한 달에 벌어 주는 돈)');
+  await nav(page, '#/demo/compare');
+  await expectText(page, '#ch-earn', '한 달에 벌어 주는 돈', '효자 메뉴 칸');
+  const earnNames = await page.$$eval('#earners .bar-name', els => els.map(e => e.textContent));
+  check('벌어 주는 돈 큰 순: 히레카츠(4,360×240) > 로스카츠(3,520×250)', earnNames.slice(0, 2), ['히레카츠', '로스카츠']);
+  check('판매량 없는 물냉면은 빠지고 안내', await textOf(page, '#earners'), /판매량을 안 적은 메뉴: 물냉면/);
+  const groups = await page.$$eval('#earn-groups [data-group]', els => els.map(e => [e.dataset.group, e.textContent]));
+  check('판매량 있는 3개 메뉴가 모두 한 묶음에 들어감', ['로스카츠', '히레카츠', '미니 우동'].every(n => groups.some(g => g[1].includes(n))), true);
+  check('효자 메뉴는 히레카츠', (groups.find(g => g[0] === 'star') || [])[1], /히레카츠/);
+
+  section('A12-9. 카카오톡 공유 · 엑셀 내려받기');
+  await nav(page, '#/demo/share');
+  check('보낼 글 미리 보기', await page.inputValue('#share-text'), /\[예시 돈카츠집\] 메뉴 원가표[\s\S]*• 로스카츠: 판매가 8,000원 · 재료비 4,480원 · 원가율 56% · 남는 금액 3,520원/);
+  await page.evaluate(() => { window.__shared = null; navigator.share = d => { window.__shared = d; return Promise.resolve(); }; });
+  await page.getByRole('button', { name: '원가표 보내기' }).click();
+  check('휴대폰: 공유 창(카카오톡 고르기)으로 글 보냄', await page.evaluate(() => window.__shared && window.__shared.text), /로스카츠: 판매가 8,000원/);
+  await page.evaluate(() => { Object.defineProperty(navigator, 'share', { value: undefined, configurable: true }); });
+  await page.getByRole('button', { name: '원가표 보내기' }).click();
+  await toastHas(page, /원가표를 복사했어요. 카카오톡 대화창에 붙여 넣어 주세요/, '컴퓨터: 복사 안내');
+  check('클립보드에 원가표', await page.evaluate(() => navigator.clipboard.readText()), /메뉴 원가표[\s\S]*히레카츠/);
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '엑셀 파일 내려받기' }).click()]);
+  check('파일 이름: 가게 이름_원가표_날짜.xlsx', dl.suggestedFilename(), /^예시 돈카츠집_원가표_\d{4}-\d{2}-\d{2}\.xlsx$/);
+  const xbuf = readFileSync(await dl.path());
+  check('zip(엑셀) 파일', xbuf.subarray(0, 2).toString(), 'PK');
+  const xs = await page.evaluate(b64 => window.__LW_DEBUG__.xlsx.read(Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer), xbuf.toString('base64'));
+  check('시트 5개', xs.map(s => s.name), ['메뉴 원가', '메뉴별 재료', '재료', '공통 비용', '고정비']);
+  check('메뉴 원가: 로스카츠 줄', xs[0].rows[1].slice(0, 9), ['로스카츠', '일식', '돈카츠류', '8000', '4480', undefined, '56', '35', '3520']);
+  check('메뉴 원가: 한 달 남는 금액 3,520 × 250', xs[0].rows[1][10], '880000');
+  check('메뉴별 재료: 로스카츠 재료 11줄', xs[1].rows.filter(r => r && r[0] === '로스카츠').length, 11);
+  check('재료 시트 제목 줄', xs[2].rows[0].slice(0, 6), ['재료 이름', '산 양', '단위', '포장 수', '산 가격(원)', '가격 종류']);
+  check('고정비 시트에 월 영업일수', xs[4].rows.some(r => r && r[0] === '월 영업일수(일)' && r[1] === '30'), true);
+
+  section('A12-10. 엑셀에서 재료 불러오기');
+  const xlsxBuf = excelLikeXlsx([
+    ['재료 이름', '산 양', '단위', '포장 수', '산 가격(원)', '가격 종류'],
+    ['돼지 등심', 1, 'kg', 1, 12500, '실제 구매가'],
+    ['새우', 500, 'g', 2, 15000, ''],
+    ['양배추', 10, 'kg', 1, 15000, ''],
+    ['이상한 재료', 'abc', 'kg', 1, 100, ''],
+    ['계란', 30, 'kg', 1, 9000, '']
+  ]);
+  await page.setInputFiles('#import-file', { name: '재료.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: xlsxBuf });
+  await expectText(page, '#import-summary', /새 재료 1개 · 바뀌는 재료 1개 · 그대로 \d+개 · 못 읽은 줄 2개/, '엑셀이 만든(압축된) 파일 읽기 → 미리 보기');
+  check('바뀌는 재료: 등심 가격', await textOf(page, '#import-summary'), /돼지 등심: 가격 12,000원 → 12,500원, 실제 구매가로/);
+  check('못 읽은 줄 이유', await textOf(page, '#import-summary'), /5번째 줄 이상한 재료: 산 양을[\s\S]*6번째 줄 계란: 메뉴에서 개수 단위로 쓰고 있어서/);
+  await page.getByRole('button', { name: '2개 불러오기' }).click();
+  await toastHas(page, /재료 1개를 추가하고 1개를 바꿨어요/, '불러오기 완료');
+  check('새우 추가 · 등심 12,500원', await page.evaluate(() => { const ii = window.__LW_DEBUG__.Data.demo.ingredients; const s = ii.find(i => i.name === '새우'); return [s && s.packSize, s && s.packCount, ii.find(i => i.id === 'd-loin').price]; }), [500, 2, 12500]);
+  await page.locator('#toasts').getByRole('button', { name: '되돌리기' }).click();
+  check('되돌리기 → 새우 없음', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.some(i => i.name === '새우')), false);
+  await page.setInputFiles('#import-file', { name: '재료.csv', mimeType: 'text/csv', buffer: Buffer.from('﻿재료 이름,산 양,단위,포장 수,산 가격\n"대파, 국산",1,kg,1,"4,500"\n', 'utf8') });
+  await expectText(page, '#import-summary', /새 재료 1개[\s\S]*대파, 국산 · 1kg 4,500원/, 'CSV(쉼표·따옴표)도 읽기');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  await page.setInputFiles('#import-file', { name: '옛날.xls', mimeType: 'application/vnd.ms-excel', buffer: Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0, 0, 0, 0]) });
+  await toastHas(page, /옛날 엑셀\(\.xls\) 파일은 읽을 수 없어요/, '.xls는 안내');
+  await page.setInputFiles('#import-file', { name: '메모.csv', mimeType: 'text/csv', buffer: Buffer.from('아무,글\n1,2\n', 'utf8') });
+  await toastHas(page, /‘재료 이름’과 ‘산 가격’ 제목이 있는 줄을 찾지 못했어요/, '제목 줄이 없으면 안내');
+
+  section('A12-11. 인쇄용 원가표');
+  await nav(page, '#/demo/print');
+  check('메뉴 4개 표', await page.locator('#print-menus tbody tr').count(), 4);
+  check('로스카츠 줄', await textOf(page, '#print-menus tbody tr:first-child'), /로스카츠\s*8,000원\s*4,480원\s*56%\s*3,520원/);
+  check('메뉴별 재료 표 4개', await page.locator('.print-table.recipe').count(), 4);
+  await page.emulateMedia({ media: 'print' });
+  check('인쇄할 때 버튼·위 막대 숨김', [await page.locator('[data-act="print"]').isVisible(), await page.locator('.topbar').isVisible()], [false, false]);
+  check('인쇄할 때 글자는 검은색', await page.evaluate(() => getComputedStyle(document.querySelector('.print-page h1')).color), 'rgb(0, 0, 0)');
+  await page.emulateMedia({ media: 'screen' });
+  await nav(page, '#/demo/settings');
+  await page.getByRole('button', { name: '예시 가게 처음 상태로 되돌리기' }).click();
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+
   section('A13. 휴대폰 폭(360px) 가로 스크롤 없음 · 다크 모드');
   await page.setViewportSize({ width: 360, height: 740 });
-  const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home'];
+  const routes = ['#/welcome', '#/demo/home', '#/demo/menus', '#/demo/menu/demo-roskatsu', '#/demo/menu/demo-roskatsu/edit', '#/demo/ingredients', '#/demo/ingredients/prices', '#/demo/share', '#/demo/print', '#/demo/compare', '#/demo/vendor', '#/demo/vendor/d-loin', '#/demo/bep', '#/demo/settings', '#/my/home'];
   const overflow = [];
   for (const h of routes) {
     await nav(page, h);

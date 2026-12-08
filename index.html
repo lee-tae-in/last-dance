@@ -388,9 +388,19 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
   .switch-row[aria-checked="true"] .switch { background: Highlight; }
 }
 @media print {
-  .topbar, .ticker, .toast-region, .btn, .icon-btn { display: none !important; }
+  .topbar, .ticker, .toast-region, .btn, .icon-btn, .no-print, .mode-banner, .skip-link { display: none !important; }
   body { background: #fff; }
+  .print-page, .print-page * { color: #000 !important; background: transparent !important; box-shadow: none !important; }
+  .print-table { break-inside: avoid; }
 }
+.print-table { width: 100%; border-collapse: collapse; font-size: 15px; margin-bottom: 16px; }
+.print-table caption { text-align: left; font-weight: 800; padding: 4px 0 8px; }
+.print-table th, .print-table td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.print-table .num { text-align: right; }
+.print-table td.num { white-space: nowrap; }
+@media (max-width: 480px) { .print-table { font-size: 13px; } .print-table th, .print-table td { padding: 4px 5px; } }
+.print-table tr.sum td { font-weight: 800; }
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -471,8 +481,27 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     (list || []).forEach(function (x) { if (x && x.id) m.set(x.id, x); });
     return m;
   }
-  /** 메뉴 한 그릇 원가·원가율·남는 금액 */
-  function menuCost(menu, ingMap) {
+  /** 공통 비용(그릇당 금액) 중 0원 초과만 */
+  function commonSum(extras) {
+    var lines = (extras || []).filter(function (x) { return x && num(x.amount) > 0; });
+    return { lines: lines, sum: lines.reduce(function (s, x) { return s + num(x.amount); }, 0) };
+  }
+  /** 공통 비용을 더함: cost = 재료비 + 공통 비용, ingCost·ingRate = 재료비만(다른 가게 비교용) */
+  function withCommon(r, extras, price, priceOk) {
+    var cm = commonSum(extras);
+    r.ingCost = r.cost;
+    r.ingRate = r.rate;
+    r.common = cm.sum;
+    r.commonLines = cm.lines;
+    if (cm.sum > 0) {
+      r.cost = r.ingCost + cm.sum;
+      r.rate = priceOk ? r.cost / price * 100 : null;
+      r.margin = priceOk ? price - r.cost : null;
+    }
+    return r;
+  }
+  /** 메뉴 한 그릇 원가·원가율·남는 금액 (extras: 이 메뉴에 드는 공통 비용 [{label, amount}]) */
+  function menuCost(menu, ingMap, extras) {
     var price = num(menu && menu.price);
     var priceOk = price > 0;
     if (menu && menu.costMode === 'quick') {
@@ -481,7 +510,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
       var qIssues = [];
       if (!priceOk) qIssues.push('판매가를 입력해 주세요');
       if (!qOk) qIssues.push('한 그릇 재료비를 적어 주세요');
-      return {
+      return withCommon({
         quick: true,
         price: priceOk ? price : null,
         cost: qOk ? q : 0,
@@ -490,7 +519,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
         complete: priceOk && qOk && !!(menu && menu.name),
         lines: [],
         issues: qIssues
-      };
+      }, extras, price, priceOk);
     }
     var lines =((menu && menu.items) || []).map(function (it) {
       var ing = ingMap.get(it.ingId);
@@ -504,7 +533,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     if (!priceOk) issues.push('판매가를 입력해 주세요');
     if (!lines.length) issues.push('재료를 추가해 주세요');
     lines.forEach(function (l) { if (!l.ok) issues.push((l.ing ? l.ing.name : '재료') + ': ' + l.reason); });
-    return {
+    return withCommon({
       price: priceOk ? price : null,
       cost: cost,
       rate: priceOk ? cost / price * 100 : null,
@@ -512,7 +541,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
       complete: priceOk && allOk && !!(menu && menu.name),
       lines: lines,
       issues: issues
-    };
+    }, extras, price, priceOk);
   }
   /** 월 판매량: 직접 입력 또는 하루 평균 × 월 영업일수 */
   function monthlySales(menu, operatingDays) {
@@ -614,6 +643,25 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     return ceilSafe(c * 100 / t / s) * s;
   }
   /**
+   * 효자 메뉴 나누기: 월 판매량·한 그릇 남는 금액이 평균 이상인지로 4묶음
+   * star(둘 다 높음) · volume(많이 팔리지만 남는 게 적음) · gem(남는 건 많은데 덜 팔림) · check(둘 다 낮음, 또는 남는 금액 0원 이하)
+   * rows: [{ margin, monthly, ... }] (계산이 끝나고 판매량을 적은 메뉴만) · 2개 이상일 때만 나눔
+   */
+  function menuQuadrants(rows) {
+    var list = (rows || []).filter(function (r) { return r && isFinite(num(r.margin)) && num(r.monthly) >= 0; });
+    if (list.length < 2) return { ok: false, items: [], count: list.length };
+    var avgSales = list.reduce(function (s, r) { return s + num(r.monthly); }, 0) / list.length;
+    var avgMargin = list.reduce(function (s, r) { return s + num(r.margin); }, 0) / list.length;
+    var eps = 1e-9;
+    var items = list.map(function (r) {
+      var m = num(r.margin), ms = num(r.monthly);
+      var hiS = ms >= avgSales - eps, hiM = m >= avgMargin - eps;
+      var g = m <= 0 ? 'check' : hiS && hiM ? 'star' : hiS ? 'volume' : hiM ? 'gem' : 'check';
+      return Object.assign({}, r, { earn: m * ms, group: g });
+    }).sort(function (a, b) { return b.earn - a.earn; });
+    return { ok: true, avgSales: avgSales, avgMargin: avgMargin, items: items, count: list.length };
+  }
+  /**
    * 한 달 예상 이익 = Σ(판매가 − 재료비) × 월 판매량 − 한 달 고정비
    * rows: [{ price, cost, monthly, complete }] · 계산이 덜 된 메뉴와 판매량을 안 적은 메뉴는 빼고 따로 알려 줌
    */
@@ -700,7 +748,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     num: num, isPos: isPos, unitDim: unitDim, toBase: toBase, packBaseQty: packBaseQty, unitPrice: unitPrice, comparePrice: comparePrice,
     lineCost: lineCost, indexById: indexById, menuCost: menuCost, monthlySales: monthlySales, quoteImpact: quoteImpact,
     normName: normName, peerAverage: peerAverage, PEER_MIN_STORES: PEER_MIN_STORES, PEER_MAX_RATE: PEER_MAX_RATE, ceilSafe: ceilSafe, breakEven: breakEven, weightedMargin: weightedMargin,
-    suggestPrice: suggestPrice, monthlyProfit: monthlyProfit,
+    suggestPrice: suggestPrice, monthlyProfit: monthlyProfit, menuQuadrants: menuQuadrants,
     parseRatio: parseRatio, compareRate: compareRate, roundHalf: roundHalf, fmtNumber: fmtNumber, fmtWon: fmtWon, fmtPct: fmtPct,
     fmtPt: fmtPt, fmtQty: fmtQty, fmtManwon: fmtManwon
   };
@@ -930,7 +978,7 @@ function defaultFixedCosts() {
 }
 function emptyState() {
   return {
-    v: 1, storeName: '', menus: [], ingredients: [], quotes: [], fixedCosts: defaultFixedCosts(), operatingDays: 30,
+    v: 1, storeName: '', menus: [], ingredients: [], quotes: [], commonCosts: [], fixedCosts: defaultFixedCosts(), operatingDays: 30,
     bep: { mode: 'single', menuId: null, mix: [] }, prefs: { showPeer: false }, updatedAt: null
   };
 }
@@ -985,6 +1033,7 @@ function demoState() {
       { id: 'dq-1', ingId: 'd-loin', vendor: '예시 식자재몰', product: '국내산 돼지 등심(냉장) 1kg · 시연용 가격', packSize: 1, packUnit: 'kg', packCount: 1, price: 10000, checkedOn: today, createdAt: now },
       { id: 'dq-2', ingId: 'd-loin', vendor: '예시 정육점', product: '돼지 등심 2kg · 시연용 가격', packSize: 2, packUnit: 'kg', packCount: 1, price: 23000, checkedOn: today, createdAt: now }
     ],
+    commonCosts: [],
     fixedCosts: [
       { id: 'fc-rent', label: '월세', amount: 1200000, builtin: true },
       { id: 'fc-power', label: '전기', amount: 350000, builtin: true },
@@ -1012,6 +1061,9 @@ function normalizeState(raw) {
       { items: Array.isArray(m.items) ? m.items.filter(Boolean) : [] });
   }) : [];
   s.quotes = Array.isArray(raw.quotes) ? raw.quotes.filter(function (x) { return x && x.id; }) : [];
+  s.commonCosts = Array.isArray(raw.commonCosts) ? raw.commonCosts.filter(function (x) { return x && x.id; }).map(function (x) {
+    return Object.assign({ label: '', amount: null, allMenus: true }, x, { except: Array.isArray(x.except) ? x.except : [], only: Array.isArray(x.only) ? x.only : [] });
+  }) : [];
   s.fixedCosts = Array.isArray(raw.fixedCosts) && raw.fixedCosts.length ? raw.fixedCosts : defaultFixedCosts();
   s.operatingDays = clampDays(raw.operatingDays) || 30;
   s.bep = Object.assign({ mode: 'single', menuId: null, mix: [] }, raw.bep || {});
@@ -1037,7 +1089,12 @@ function ctx() { return App.route && App.route.ctx; }
 function S() { var c = ctx(); return c === 'demo' ? Data.demo : c === 'my' ? Data.my : null; }
 function href(c, path) { return '#/' + c + '/' + (path || 'home'); }
 function ingMapOf(st) { return C.indexById(st.ingredients); }
-function costOf(menu, st) { return C.menuCost(menu, ingMapOf(st)); }
+/* 공통 비용: allMenus면 except에 없는 메뉴 모두, 아니면 only에 있는 메뉴만 */
+function commonApplies(cc, menuId) {
+  return cc.allMenus ? (cc.except || []).indexOf(menuId) < 0 : (cc.only || []).indexOf(menuId) >= 0;
+}
+function commonFor(menuId, st) { return (st.commonCosts || []).filter(function (cc) { return commonApplies(cc, menuId); }); }
+function costOf(menu, st) { return C.menuCost(menu, ingMapOf(st), commonFor(menu.id, st)); }
 function findMenu(st, id) { return st.menus.filter(function (m) { return m.id === id; })[0] || null; }
 function findIng(st, id) { return st.ingredients.filter(function (i) { return i.id === id; })[0] || null; }
 function menusUsing(st, ingId) { return st.menus.filter(function (m) { return (m.items || []).some(function (it) { return it.ingId === ingId; }); }); }
@@ -1371,12 +1428,15 @@ function parseHash() {
     if (p[0] === 'menu' && p[1] === 'new') return { ctx: c, name: 'menuEdit', id: null };
     if (p[0] === 'menu' && p[1] && p[2] === 'edit') return { ctx: c, name: 'menuEdit', id: p[1] };
     if (p[0] === 'menu' && p[1]) return { ctx: c, name: 'menu', id: p[1] };
+    if (p[0] === 'ingredients' && p[1] === 'prices') return { ctx: c, name: 'bulkPrices' };
     if (p[0] === 'ingredients') return { ctx: c, name: 'ingredients' };
     if (p[0] === 'compare') return { ctx: c, name: 'compare' };
     if (p[0] === 'vendor' && p[1]) return { ctx: c, name: 'vendorItem', id: p[1] };
     if (p[0] === 'vendor') return { ctx: c, name: 'vendor' };
     if (p[0] === 'bep') return { ctx: c, name: 'bep' };
     if (p[0] === 'settings') return { ctx: c, name: 'settings' };
+    if (p[0] === 'share') return { ctx: c, name: 'share' };
+    if (p[0] === 'print') return { ctx: c, name: 'print' };
     return { ctx: c, name: 'notfound' };
   }
   return { name: 'notfound' };
@@ -1890,6 +1950,7 @@ Screens.home = {
       '</nav>' +
       '<div class="card card-tight"><ul class="list">' +
       '<li><a class="list-item pressable" style="padding:12px 4px" href="' + href(c, 'ingredients') + '"><span class="li-main"><span class="li-title">재료 관리</span><br><span class="li-sub">재료 ' + st.ingredients.length + '개 · 추가·수정·삭제</span></span>' + ICON.next + '</a></li>' +
+      '<li><a class="list-item pressable" style="padding:12px 4px" href="' + href(c, 'share') + '"><span class="li-main"><span class="li-title">내보내기·공유</span><br><span class="li-sub">카카오톡 · 엑셀 · 인쇄 · 엑셀에서 재료 불러오기</span></span>' + ICON.next + '</a></li>' +
       '<li><a class="list-item pressable" style="padding:12px 4px" href="' + href(c, 'settings') + '"><span class="li-main"><span class="li-title">설정</span><br><span class="li-sub">' + (isDemo ? '예시 초기화 · 화면 모드' : '데이터 제공 동의 · 로그아웃') + '</span></span>' + ICON.next + '</a></li>' +
       '</ul></div></main>';
   },
@@ -2023,13 +2084,15 @@ function compareBodyHtml(m, k, st) {
       '한 가게의 원가율이 그대로 드러나지 않도록 ' + C.PEER_MIN_STORES + '곳 이상 모이면 평균을 보여 드려요.</p>' +
       (scope === 'minor' ? toMajor : toMinor) + '</div>';
   }
-  var s = peerSentence(k.rate, d, scopeName);
+  /* 다른 가게 자료는 재료비만으로 계산한 원가율이라, 공통 비용을 뺀 원가율로 비교 */
+  var myRate = k.common > 0 ? k.ingRate : k.rate;
+  var s = peerSentence(myRate, d, scopeName);
   var countLabel = d.storeCount === 1 ? '다른 가게 1곳과 비교' : '다른 가게 ' + d.storeCount + '곳 평균과 비교';
   return head + '<p class="row wrap"><span class="badge badge-info">' + countLabel + '</span>' + dirBadge(s.dir) + '</p>' +
     '<p class="hero-sentence" id="cmp-sentence">' + esc(s.text) + '</p>' +
     '<dl class="kv"><dt>비교 범위</dt><dd>' + esc(scopePath) + '</dd><dt>비교 가게 수</dt><dd>' + d.storeCount + '곳</dd>' +
     '<dt>' + (d.storeCount === 1 ? '비교 원가율' : '비교 원가율(평균)') + '</dt><dd>' + pct(d.average) + '</dd>' +
-    '<dt>내 메뉴 원가율</dt><dd>' + pct(k.rate) + '</dd><dt>차이</dt><dd>' + (s.dir === 'same' ? '같아요' : C.fmtPt(Math.abs(Math.round((k.rate - d.average) * 10) / 10)) + ' ' + (s.dir === 'higher' ? '높아요' : '낮아요')) + '</dd></dl>' +
+    '<dt>내 메뉴 원가율</dt><dd>' + pct(myRate) + (k.common > 0 ? ' <span class="tiny">(공통 비용 뺀 재료비 기준)</span>' : '') + '</dd><dt>차이</dt><dd>' + (s.dir === 'same' ? '같아요' : C.fmtPt(Math.abs(Math.round((myRate - d.average) * 10) / 10)) + ' ' + (s.dir === 'higher' ? '높아요' : '낮아요')) + '</dd></dl>' +
     (scope === 'minor' ? toMajor : toMinor);
 }
 function salesResultText(m, st) {
@@ -2037,6 +2100,13 @@ function salesResultText(m, st) {
   if (ms === null) return '판매량을 입력하면 구매처를 바꿀 때 한 달 절약액을 계산해요.';
   if (m.salesMode === 'daily') return '하루 ' + C.fmtNumber(C.num(m.dailySales), 1) + '그릇 × 영업일 ' + st.operatingDays + '일 = 월 ' + C.fmtNumber(ms, 1) + '그릇';
   return '월 ' + C.fmtNumber(ms, 1) + '그릇';
+}
+function commonLinesHtml(k, c) {
+  if (!k.commonLines || !k.commonLines.length) return '';
+  return '<div class="stack-sm" id="common-lines" style="margin-top:8px"><p class="tiny">공통 비용 (그릇당 · <a href="' + href(c, 'ingredients') + '#common-h">고치기</a>)</p><ul class="list">' +
+    k.commonLines.map(function (x) {
+      return '<li class="list-item"><span class="li-main li-title">' + esc(x.label || '(이름 없음)') + '</span><span class="li-value" data-common-cost="' + esc(x.id) + '">' + won(C.num(x.amount)) + '</span></li>';
+    }).join('') + '</ul></div>';
 }
 function targetOf(m) { return C.num(m.targetRate) > 0 ? C.num(m.targetRate) : 35; }
 /** 재료비가 다 계산된 메뉴만 추천 판매가를 보여 줌 (재료 정보가 모자라면 추천가가 낮게 나와서) */
@@ -2089,7 +2159,8 @@ Screens.menu = {
       '<label style="min-width:180px;flex:1 1 180px;max-width:260px"><span class="tiny">다른 메뉴 보기</span><select id="menu-switch" class="select" data-change="switch-menu">' + options + '</select></label></div>' +
       '<section class="tiles" aria-label="한 그릇 계산 결과">' +
       '<div class="tile"><div class="tile-label">판매가</div><div class="tile-value" id="v-price">' + won(k.price) + '</div><button type="button" class="link-btn" data-act="edit-price" style="min-height:44px;padding:4px 0">판매가 바꾸기</button></div>' +
-      '<div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value" id="v-cost">' + won(k.cost) + '</div></div>' +
+      '<div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value" id="v-cost">' + won(k.cost) + '</div>' +
+      (k.common > 0 ? '<div class="tile-note" id="v-common-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
       '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value" id="v-rate">' + pct(k.rate) + '</div></div>' +
       '<div class="tile"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (negMargin ? ' neg' : '') + '" id="v-margin">' + won(k.margin) + '</div><div class="tile-note">여기서 월세와 인건비 등을 더 지출해요</div></div>' +
       '</section>' +
@@ -2107,9 +2178,9 @@ Screens.menu = {
       '<li><span class="sw" style="background:var(--series-margin)"></span><span>재료비를 빼고 남는 금액<b' + (negMargin ? ' style="color:var(--bad-text)"' : '') + '>' + won(k.margin) + '</b><span class="tiny">' + (k.rate === null ? '' : negMargin ? '판매가보다 재료비가 커서 손해예요' : '판매가의 ' + pct(100 - k.rate)) + '</span></span></li></ul></div></section>' +
       '<section class="card" aria-labelledby="ing-h"><div class="row between"><h2 id="ing-h">재료별 금액</h2><span class="tiny">비싼 순</span></div>' +
       (isDemoRos ? '<p class="tiny" id="demo-ros-note">시연용 예시예요. 팀 기획안에서 공개 시세로 추정한 원가율(약 56%)을 재료별 금액으로 나눠 구성했어요.</p>' : '') +
-      (k.quick ? '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.cost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
+      (k.quick ? commonLinesHtml(k, c) + '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.ingCost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
         '<a class="btn btn-secondary btn-sm" href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">재료별로 나눠 적기</a>'
-        : lines.length ? '<ul class="list">' + lineHtml + '</ul><div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
+        : lines.length ? '<ul class="list">' + lineHtml + '</ul>' + commonLinesHtml(k, c) + '<div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
       '<section class="card stack-sm" aria-labelledby="sales-h"><h2 id="sales-h">한 달 판매량</h2><p class="tiny">구매처를 바꿨을 때 한 달 절약액을 계산하는 데 써요.</p>' +
       '<div class="seg" role="radiogroup" aria-label="판매량 입력 방식">' +
       '<label><input type="radio" name="salesMode" value="monthly" data-change="sales-mode"' + (m.salesMode !== 'daily' ? ' checked' : '') + '><span>월 판매량 직접 입력</span></label>' +
@@ -2133,8 +2204,10 @@ function getDraft(r) {
   var st = S(), m = r.id ? findMenu(st, r.id) : null;
   if (r.id && !m) return null;
   d = m ? { id: m.id, name: m.name, price: m.price, major: m.major, minor: m.minor, targetRate: m.targetRate, items: clone(m.items || []),
-      costMode: m.costMode === 'quick' ? 'quick' : 'items', quickCost: m.quickCost === undefined || m.quickCost === null ? '' : m.quickCost, dirty: false }
-    : { id: null, name: '', price: '', major: '', minor: '', targetRate: 35, items: [], costMode: 'quick', quickCost: '', dirty: false };
+      costMode: m.costMode === 'quick' ? 'quick' : 'items', quickCost: m.quickCost === undefined || m.quickCost === null ? '' : m.quickCost, dirty: false,
+      commonSel: commonFor(m.id, st).map(function (x) { return x.id; }) }
+    : { id: null, name: '', price: '', major: '', minor: '', targetRate: 35, items: [], costMode: 'quick', quickCost: '', dirty: false,
+      commonSel: (st.commonCosts || []).filter(function (x) { return x.allMenus; }).map(function (x) { return x.id; }) };
   App.ui.drafts[key] = d;
   return d;
 }
@@ -2153,9 +2226,23 @@ function draftLinesHtml(d, st) {
       '<button type="button" class="icon-btn" data-act="remove-line" data-id="' + esc(it.id) + '" aria-label="' + esc(nm + ' 빼기') + '">' + ICON.trash + '</button></li>';
   }).join('') + '</ul>';
 }
+function draftCommon(d, st) {
+  var sel = d.commonSel || [];
+  return (st.commonCosts || []).filter(function (x) { return sel.indexOf(x.id) >= 0; });
+}
+function draftCommonHtml(d, st, c) {
+  var list = st.commonCosts || [];
+  if (!list.length) return '<p class="tiny">튀김유·기본 반찬·포장 용기처럼 모든 메뉴에 드는 비용은 <a href="' + href(c, 'ingredients') + '#common-h">재료 관리 › 공통 비용</a>에 한 번만 적으면 돼요.</p>';
+  var sel = d.commonSel || [];
+  return '<fieldset class="fieldset"><legend>이 메뉴에 드는 공통 비용 <span class="tiny">(그릇당)</span></legend><ul class="list">' + list.map(function (x) {
+    return '<li class="list-item"><label class="row grow" for="mc-' + esc(x.id) + '"><input type="checkbox" class="check" id="mc-' + esc(x.id) + '" data-change="draft-common" data-id="' + esc(x.id) + '"' + (sel.indexOf(x.id) >= 0 ? ' checked' : '') + '>' +
+      '<span>' + esc(x.label || '(이름 없음)') + '</span></label><span class="li-value">' + won(C.num(x.amount)) + '</span></li>';
+  }).join('') + '</ul></fieldset>';
+}
 function draftSummaryHtml(d, st) {
-  var k = C.menuCost(draftAsMenu(d), ingMapOf(st));
-  return '<div class="tiles"><div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value">' + won(k.cost) + '</div></div>' +
+  var k = C.menuCost(draftAsMenu(d), ingMapOf(st), draftCommon(d, st));
+  return '<div class="tiles"><div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value">' + won(k.cost) + '</div>' +
+    (k.common > 0 ? '<div class="tile-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
     '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value">' + pct(k.rate) + '</div></div>' +
     '<div class="tile tile-wide"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (k.margin < 0 ? ' neg' : '') + '">' + won(k.margin) + '</div><div class="tile-note">' + esc(rateSentence(k.rate)) + '</div></div></div>';
 }
@@ -2191,7 +2278,8 @@ Screens.menuEdit = {
       '<p class="tiny">재료마다 산 양·산 가격과 한 그릇에 쓰는 양을 적으면 합계를 계산해요. 한 번 등록한 재료는 다른 메뉴에서 골라 쓸 수 있어요.</p>' +
       '<div id="draft-lines">' + draftLinesHtml(d, st) + '</div>' + fieldError('e-items') +
       '<button type="button" class="btn btn-secondary" data-act="add-line" id="add-line-btn" data-field="items">' + ICON.plus + ' 재료 추가</button>' +
-      '<p class="tiny">재료의 산 가격·산 양은 <a href="' + href(c, 'ingredients') + '">재료 관리</a>에서 고칠 수 있어요(쓰는 메뉴 모두에 적용).</p></div></section>' +
+      '<p class="tiny">재료의 산 가격·산 양은 <a href="' + href(c, 'ingredients') + '">재료 관리</a>에서 고칠 수 있어요(쓰는 메뉴 모두에 적용).</p></div>' +
+      '<div id="draft-common">' + draftCommonHtml(d, st, c) + '</div></section>' +
       '<section class="card stack-sm" aria-labelledby="mf-sum"><h2 id="mf-sum">미리 보는 결과</h2><div id="draft-summary" aria-live="polite">' + draftSummaryHtml(d, st) + '</div></section>' +
       '<div class="stack-sm"><button type="submit" class="btn btn-primary">' + (isNew ? '메뉴 저장하기' : '바꾼 내용 저장하기') + '</button>' +
       (isNew ? '' : '<button type="button" class="btn btn-danger" data-act="delete-menu">이 메뉴 삭제</button>') + '</div>' +
@@ -2204,6 +2292,16 @@ function refreshDraftParts() {
   var lines = $('#draft-lines'), sum = $('#draft-summary');
   if (lines) lines.innerHTML = draftLinesHtml(d, st);
   if (sum) sum.innerHTML = draftSummaryHtml(d, st);
+}
+/** 메뉴에 들어갈 공통 비용을 정함: 모든 메뉴용이면 except에서, 고른 메뉴용이면 only에서 넣고 뺌 */
+function setMenuCommon(s, menuId, selIds) {
+  (s.commonCosts || []).forEach(function (cc) {
+    var want = selIds.indexOf(cc.id) >= 0;
+    var listKey = cc.allMenus ? 'except' : 'only', inList = want !== !!cc.allMenus; // allMenus면 빼는 목록, 아니면 넣는 목록
+    var arr = (cc[listKey] || []).filter(function (x) { return x !== menuId; });
+    if (inList) arr.push(menuId);
+    cc[listKey] = arr;
+  });
 }
 function saveMenu(form) {
   var st = S(), d = currentDraft(), r = App.route, errors = {};
@@ -2232,6 +2330,7 @@ function saveMenu(form) {
     m.costMode = quick ? 'quick' : 'items';
     m.quickCost = quick ? C.num(d.quickCost) : null;
     m.items = quick ? [] : clone(d.items).map(function (it) { return { id: it.id, ingId: it.ingId, qty: C.num(it.qty), unit: it.unit }; });
+    setMenuCommon(s, id, d.commonSel || []);
     m.updatedAt = now;
     if (!s.bep.menuId) s.bep.menuId = id;
   }, { render: false });
@@ -2499,7 +2598,8 @@ Screens.ingredients = {
     return topbar({ title: '재료 관리', back: href(c, 'home') }) +
       '<main id="main" class="stack" tabindex="-1"><h1>재료 관리</h1>' + demoBanner() +
       '<p class="muted">재료 가격을 고치면 이 재료를 쓰는 모든 메뉴의 원가가 함께 바뀌어요.</p>' +
-      '<button type="button" class="btn btn-primary" data-act="new-ing">' + ICON.plus + ' 새 재료 등록</button>' +
+      '<div class="btn-row"><button type="button" class="btn btn-primary" data-act="new-ing">' + ICON.plus + ' 새 재료 등록</button>' +
+      (list.length ? '<a class="btn btn-secondary" href="' + href(c, 'ingredients/prices') + '">가격 한꺼번에 고치기</a>' : '') + '</div>' +
       (list.length ? '<div class="card card-tight"><ul class="list">' + list.map(function (i) {
         var used = menusUsing(st, i.id);
         return '<li class="list-item" style="align-items:flex-start"><div class="li-main"><div class="li-title">' + esc(i.name) + ' ' + kindBadge(i.priceKind) + '</div>' +
@@ -2508,9 +2608,158 @@ Screens.ingredients = {
           '<div class="row" style="gap:0"><button type="button" class="icon-btn" data-act="edit-ing" data-id="' + esc(i.id) + '" aria-label="' + esc(i.name + ' 수정') + '">' + ICON.edit + '</button>' +
           '<button type="button" class="icon-btn" data-act="delete-ing" data-id="' + esc(i.id) + '" aria-label="' + esc(i.name + ' 삭제') + '">' + ICON.trash + '</button></div></li>';
       }).join('') + '</ul></div>' : '<div class="card"><p class="muted">아직 등록한 재료가 없어요.</p></div>') +
+      commonSectionHtml(st) +
       '</main>';
   }
 };
+
+/* ---------- 재료 가격 한꺼번에 고치기 ---------- */
+function bulkState(c) {
+  if (!App.ui.bulk || App.ui.bulk.ctx !== c) App.ui.bulk = { ctx: c, vals: {}, actual: true };
+  return App.ui.bulk;
+}
+/** 고친 가격 모으기: changed(바뀐 재료), invalid(잘못 적은 재료), menus(원가가 바뀌는 메뉴 전·후) */
+function bulkChanges(st) {
+  var b = bulkState(ctx()), changed = [], invalid = [];
+  var after = st.ingredients.map(function (i) {
+    if (!(i.id in b.vals)) return i;
+    var raw = String(b.vals[i.id]).trim(), n = C.num(raw);
+    if (!(n > 0 && isFinite(n))) { invalid.push(i); return i; }
+    if (n === C.num(i.price)) return i;
+    changed.push({ ing: i, before: C.num(i.price), after: n });
+    return Object.assign({}, i, { price: n });
+  });
+  var mapBefore = ingMapOf(st), mapAfter = C.indexById(after);
+  var menus = st.menus.map(function (m) {
+    var ex = commonFor(m.id, st), k0 = C.menuCost(m, mapBefore, ex), k1 = C.menuCost(m, mapAfter, ex);
+    return { menu: m, before: k0, after: k1, diff: k1.cost - k0.cost };
+  }).filter(function (x) { return Math.abs(x.diff) > 1e-9; });
+  return { changed: changed, invalid: invalid, menus: menus };
+}
+function bulkPreviewHtml(st) {
+  var r = bulkChanges(st);
+  if (!r.changed.length) return '<p class="muted">가격을 고치면 원가가 바뀌는 메뉴를 여기서 미리 보여 드려요.</p>';
+  return '<p><b>바꿀 재료 ' + r.changed.length + '개</b> · ' + r.changed.map(function (x) {
+      return esc(x.ing.name) + ' ' + won(x.before) + ' → ' + won(x.after);
+    }).join(', ') + '</p>' +
+    (r.menus.length ? '<ul class="list">' + r.menus.map(function (x) {
+      var up = x.diff > 0;
+      return '<li class="list-item"><span class="li-main"><span class="li-title">' + esc(x.menu.name) + '</span><br><span class="li-sub">재료비 ' + won(x.before.cost) + ' → ' + won(x.after.cost) +
+        (x.after.rate !== null ? ' · 원가율 ' + pct(x.before.rate) + ' → ' + pct(x.after.rate) : '') + '</span></span>' +
+        '<span class="badge ' + (up ? 'badge-higher' : 'badge-lower') + '">' + (up ? '+' : '−') + won(Math.abs(x.diff)) + '</span></li>';
+    }).join('') + '</ul>' : '<p class="muted">이 재료를 쓰는 메뉴가 없어서 메뉴 원가는 그대로예요.</p>');
+}
+Screens.bulkPrices = {
+  render: function (r) {
+    var st = S(), c = r.ctx, b = bulkState(c);
+    App.title = '가격 한꺼번에 고치기';
+    var list = st.ingredients.slice().sort(function (a, b2) { return a.name.localeCompare(b2.name, 'ko'); });
+    return topbar({ title: '가격 한꺼번에 고치기', back: href(c, 'ingredients') }) +
+      '<main id="main" class="stack" tabindex="-1"><h1>가격 한꺼번에 고치기</h1>' + demoBanner() +
+      '<p class="muted">장 보고 온 뒤 영수증을 보며 바뀐 가격만 고치고, 아래 ‘저장하기’를 한 번 눌러 주세요. 산 양은 그대로예요.</p>' +
+      (list.length ? '<section class="card card-tight"><ul class="list" id="bulk-list">' + list.map(function (i) {
+        var v = i.id in b.vals ? b.vals[i.id] : plainMoney(i.price);
+        return '<li class="list-item bulk-row"><label class="li-main" for="bp-' + esc(i.id) + '"><span class="li-title">' + esc(i.name) + '</span><br>' +
+          '<span class="li-sub">' + esc(packText(i)) + ' · 지금 ' + won(i.price) + '</span></label>' +
+          '<div class="stack-sm" style="width:150px;flex:none"><div class="input-wrap"><input class="input" id="bp-' + esc(i.id) + '" data-input="bulk-price" data-id="' + esc(i.id) + '" data-money inputmode="numeric" value="' + esc(v) + '" autocomplete="off"><span class="suffix">원</span></div></div></li>';
+      }).join('') + '</ul></section>' +
+      '<section class="card stack-sm" aria-labelledby="bulk-h"><h2 id="bulk-h">원가가 바뀌는 메뉴</h2><div id="bulk-preview" aria-live="polite">' + bulkPreviewHtml(st) + '</div></section>' +
+      '<label class="row" for="bulk-actual"><input type="checkbox" class="check" id="bulk-actual" data-change="bulk-actual"' + (b.actual ? ' checked' : '') + '><span>바꾼 가격을 ‘실제 구매가’로 표시</span></label>' +
+      '<div class="btn-row"><button type="button" class="btn btn-primary" data-act="bulk-save">저장하기</button><button type="button" class="btn btn-ghost" data-act="bulk-cancel">취소</button></div>'
+      : '<div class="card"><p class="muted">아직 등록한 재료가 없어요.</p></div>') +
+      '</main>';
+  }
+};
+function saveBulkPrices() {
+  var st = S(), c = ctx(), r = bulkChanges(st), b = bulkState(c);
+  if (r.invalid.length) {
+    var first = document.getElementById('bp-' + r.invalid[0].id);
+    toast(r.invalid.map(function (i) { return i.name; }).join(', ') + '의 가격을 0보다 큰 숫자로 적어 주세요.', { type: 'error' });
+    if (first) first.focus();
+    return;
+  }
+  if (!r.changed.length) { toast('바뀐 가격이 없어요.'); return; }
+  var undo = makeUndo(), actual = b.actual;
+  commit(function (s) {
+    var now = nowIso();
+    r.changed.forEach(function (x) {
+      var i = findIng(s, x.ing.id);
+      if (!i) return;
+      i.price = x.after; i.updatedAt = now;
+      if (actual) i.priceKind = 'actual';
+      menusUsing(s, i.id).forEach(function (m) { m.updatedAt = now; });
+    });
+  }, { render: false });
+  App.ui.bulk = null;
+  go(href(c, 'ingredients'));
+  toast('재료 ' + r.changed.length + '개 가격을 바꿨어요.' + (r.menus.length ? ' 메뉴 ' + r.menus.length + '개의 원가를 다시 계산했어요.' : ''), { action: { label: '되돌리기', fn: undo } });
+}
+
+/* ---------- 공통 비용 (모든 메뉴에 드는 그릇당 비용) ---------- */
+function commonSectionHtml(st) {
+  var list = st.commonCosts || [];
+  return '<section class="card stack-sm" aria-labelledby="common-h"><h2 id="common-h">공통 비용 <span class="tiny">(그릇당)</span></h2>' +
+    '<p class="muted small">튀김유·기본 반찬·공깃밥·포장 용기처럼 여러 메뉴에 똑같이 드는 비용을 한 번만 적으면, 고른 메뉴의 재료비에 더해져요.</p>' +
+    (list.length ? '<ul class="list" id="common-list">' + list.map(function (x) {
+      var n = st.menus.filter(function (m) { return commonApplies(x, m.id); }).length;
+      return '<li class="list-item"><div class="li-main"><div class="li-title">' + esc(x.label || '(이름 없음)') + ' · ' + won(C.num(x.amount)) + '</div>' +
+        '<div class="li-sub">' + (x.allMenus && !(x.except || []).length ? '모든 메뉴' : '메뉴 ' + n + '개') + (x.allMenus ? ' · 새 메뉴에도 넣어요' : '') + '</div></div>' +
+        '<div class="row" style="gap:0"><button type="button" class="icon-btn" data-act="edit-common" data-id="' + esc(x.id) + '" aria-label="' + esc((x.label || '공통 비용') + ' 수정') + '">' + ICON.edit + '</button>' +
+        '<button type="button" class="icon-btn" data-act="delete-common" data-id="' + esc(x.id) + '" aria-label="' + esc((x.label || '공통 비용') + ' 삭제') + '">' + ICON.trash + '</button></div></li>';
+    }).join('') + '</ul>' : '') +
+    '<button type="button" class="btn btn-secondary" data-act="new-common">' + ICON.plus + ' 공통 비용 추가</button></section>';
+}
+function findCommon(st, id) { return (st.commonCosts || []).filter(function (x) { return x.id === id; })[0] || null; }
+function openCommonSheet(id) {
+  var st = S(), cc = id ? findCommon(st, id) : null;
+  var v = cc || { label: '', amount: '', allMenus: true, except: [], only: [] };
+  var presets = ['튀김유', '기본 반찬', '공깃밥', '포장 용기', '양념·소스', '일회용품'];
+  Sheet.open('common', sheetHead(cc ? '공통 비용 수정' : '공통 비용 추가', '그릇마다 드는 금액을 적어요') +
+    '<form id="common-form" data-submit="common-save" data-id="' + esc(cc ? cc.id : '') + '" novalidate class="stack-sm">' +
+    '<label class="field"><span class="field-label">무슨 비용인가요?</span><input class="input" id="cf-label" name="label" data-field="label" maxlength="30" value="' + esc(v.label) + '" placeholder="예) 기본 반찬" autocomplete="off">' + fieldError('e-label') + '</label>' +
+    (cc ? '' : '<div class="chips chips-sm">' + presets.map(function (p) { return '<button type="button" class="chip" data-act="common-preset" data-name="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>') +
+    '<label class="field"><span class="field-label">한 그릇에 얼마인가요?</span><div class="input-wrap"><input class="input" id="cf-amount" name="amount" data-field="amount" data-money inputmode="numeric" value="' + esc(plainMoney(v.amount)) + '" placeholder="예) 500" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-amount') +
+    '<span class="field-help">예) 튀김유 한 통 30,000원으로 100그릇을 튀기면 그릇당 300원</span></label>' +
+    (st.menus.length ? '<fieldset class="fieldset"><legend>이 비용이 드는 메뉴</legend><ul class="list">' + st.menus.map(function (m) {
+      var on = cc ? commonApplies(cc, m.id) : true;
+      return '<li class="list-item"><label class="row grow" for="cm-' + esc(m.id) + '"><input type="checkbox" class="check" id="cm-' + esc(m.id) + '" name="menu" value="' + esc(m.id) + '"' + (on ? ' checked' : '') + '><span>' + esc(m.name || '(이름 없음)') + '</span></label></li>';
+    }).join('') + '</ul></fieldset>' : '') +
+    '<label class="row" for="cf-all"><input type="checkbox" class="check" id="cf-all" name="allMenus"' + (v.allMenus ? ' checked' : '') + '><span>앞으로 새로 만드는 메뉴에도 넣기</span></label>' +
+    '<div class="sheet-actions"><button type="submit" class="btn btn-primary">저장하기</button></div></form>');
+}
+function saveCommon(form) {
+  var id = form.dataset.id || null, label = String(form.label.value || '').trim().slice(0, 30), amount = C.num(form.amount.value);
+  var errors = {};
+  if (!label) errors.label = '비용 이름을 적어 주세요';
+  if (!(amount > 0 && isFinite(amount))) errors.amount = '0보다 큰 금액을 숫자로 적어 주세요';
+  if (!showErrors(form, errors)) return;
+  var checked = $all('input[name="menu"]', form).filter(function (x) { return x.checked; }).map(function (x) { return x.value; });
+  var unchecked = $all('input[name="menu"]', form).filter(function (x) { return !x.checked; }).map(function (x) { return x.value; });
+  var all = form.allMenus.checked, undo = makeUndo();
+  commit(function (s) {
+    var cc = id ? findCommon(s, id) : null;
+    if (!cc) { cc = { id: newId('cc') }; s.commonCosts.push(cc); }
+    cc.label = label; cc.amount = amount; cc.allMenus = all;
+    cc.except = all ? unchecked : []; cc.only = all ? [] : checked;
+    s.menus.forEach(function (m) { m.updatedAt = nowIso(); });
+  }, { render: false });
+  Sheet.close().then(function () {
+    render();
+    toast(josa('‘' + label, '’을/’를') + ' 저장했어요. 고른 메뉴 ' + checked.length + '개의 재료비에 그릇당 ' + won(amount) + '이 더해져요.', { action: { label: '되돌리기', fn: undo } });
+  });
+}
+function deleteCommon(id) {
+  var st = S(), cc = findCommon(st, id);
+  if (!cc) return;
+  confirmSheet({
+    title: josa('‘' + (cc.label || '공통 비용'), '’을/’를') + ' 삭제할까요?', body: '이 비용이 들어간 메뉴의 재료비에서 ' + won(C.num(cc.amount)) + '씩 빠져요.', yes: '삭제하기', danger: true,
+    onYes: function () {
+      var undo = makeUndo();
+      commit(function (s) { s.commonCosts = s.commonCosts.filter(function (x) { return x.id !== id; }); });
+      toast('공통 비용을 삭제했어요.', { action: { label: '되돌리기', fn: undo } });
+    }
+  });
+}
 function openIngSheet(ingId) {
   var st = S(), ing = ingId ? findIng(st, ingId) : null;
   var used = ing ? menusUsing(st, ing.id) : [];
@@ -2610,11 +2859,44 @@ Screens.compare = {
       '<section class="card stack-sm" aria-labelledby="ch-margin"><h2 id="ch-margin">재료비를 빼고 남는 금액 (원)</h2>' +
       '<p class="tiny">한 그릇 팔 때 남는 돈 · 여기서 월세와 인건비 등을 더 지출해요' + (mMin < 0 ? ' · 왼쪽으로 뻗은 막대는 손해예요' : '') + '</p>' +
       barsHtml(marginItems, { min: mMin, max: mMax || 1, fmt: won, color: '--series-margin' }) + '</section>' +
+      earnersHtml(st, done, c) +
       (todo.length ? '<div class="notice notice-warn"><strong>계산이 끝나지 않아 빠진 메뉴</strong><ul style="margin:6px 0 0;padding-left:20px">' + todo.map(function (x) {
         return '<li><a href="' + href(c, 'menu/' + encodeURIComponent(x.m.id) + '/edit') + '">' + esc(x.m.name || '(이름 없음)') + '</a> · ' + esc(x.k.issues[0] || '') + '</li>';
       }).join('') + '</ul></div>' : '') + '</main>';
   }
 };
+
+var EARN_GROUPS = [
+  { id: 'star', title: '효자 메뉴', badge: 'badge-lower', tip: '많이 팔리고 한 그릇에 남는 것도 많아요. 지금처럼 맛과 양을 잘 지켜 주세요.' },
+  { id: 'volume', title: '많이 팔리지만 남는 게 적어요', badge: 'badge-same', tip: '판매가를 조금 올리거나 재료비를 줄이면 효과가 가장 커요. 많이 팔리니까요.' },
+  { id: 'gem', title: '남는 건 많은데 덜 팔려요', badge: 'badge-info', tip: '추천 메뉴로 알리거나 메뉴판 앞쪽에 두면 이익이 늘어요.' },
+  { id: 'check', title: '점검이 필요해요', badge: 'badge-higher', tip: '덜 팔리고 남는 것도 적어요. 판매가·재료를 다시 보거나 메뉴 정리를 생각해 보세요.' }
+];
+function earnersHtml(st, done, c) {
+  var rows = done.map(function (x) { return { menu: x.m, margin: x.k.margin, monthly: C.monthlySales(x.m, st.operatingDays) }; });
+  var withSales = rows.filter(function (r) { return r.monthly !== null; });
+  var noSales = rows.filter(function (r) { return r.monthly === null; });
+  var q = C.menuQuadrants(withSales);
+  var head = '<section class="card stack-sm" aria-labelledby="ch-earn" id="earners"><h2 id="ch-earn">한 달에 벌어 주는 돈</h2>' +
+    '<p class="tiny">한 그릇 남는 금액 × 한 달 판매량 · 고정비를 빼기 전 금액이에요</p>';
+  var missing = noSales.length ? '<p class="small">판매량을 안 적은 메뉴: ' + noSales.map(function (r) {
+    return '<button type="button" class="link-btn" data-act="goto-sales" data-id="' + esc(r.menu.id) + '">' + esc(r.menu.name) + '</button>';
+  }).join(', ') + '</p>' : '';
+  if (!q.ok) return head + '<p class="muted">판매량을 적은 메뉴가 2개 이상이면 많이 벌어 주는 메뉴와 남는 게 적은 메뉴를 나눠 보여 드려요.</p>' + missing + '</section>';
+  var items = q.items.map(function (x) {
+    return { name: x.menu.name, value: x.earn, href: href(c, 'menu/' + encodeURIComponent(x.menu.id)), title: x.menu.name + ' · 한 그릇 ' + won(x.margin) + ' × ' + C.fmtNumber(x.monthly, 1) + '그릇 = ' + won(x.earn) };
+  });
+  var vals = items.map(function (i) { return i.value; });
+  var groups = EARN_GROUPS.map(function (g) {
+    var mem = q.items.filter(function (x) { return x.group === g.id; });
+    if (!mem.length) return '';
+    return '<div class="card-sub stack-sm" data-group="' + g.id + '"><p><span class="badge ' + g.badge + '">' + esc(g.title) + '</span> <b>' + mem.map(function (x) { return esc(x.menu.name); }).join(', ') + '</b></p>' +
+      '<p class="tiny">' + esc(g.tip) + '</p></div>';
+  }).join('');
+  return head + barsHtml(items, { min: Math.min.apply(null, [0].concat(vals)), max: Math.max.apply(null, [1].concat(vals)), fmt: function (v) { return C.fmtManwon(v); }, color: '--series-margin' }) +
+    '<p class="tiny">기준: 판매량 평균 ' + C.fmtNumber(q.avgSales, 1) + '그릇 · 한 그릇 남는 금액 평균 ' + won(q.avgMargin) + '</p>' +
+    '<div class="stack-sm" id="earn-groups">' + groups + '</div>' + missing + '</section>';
+}
 
 /* ---------- 구매처 가격 비교 ---------- */
 Screens.vendor = {
@@ -3000,6 +3282,438 @@ Screens.bep = {
   }
 };
 
+/* ===================== 엑셀(.xlsx) 만들기·읽기 (외부 라이브러리 없이) ===================== */
+var CRC_TABLE = (function () {
+  var t = new Uint32Array(256);
+  for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(bytes) { var c = 0xFFFFFFFF; for (var i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+/** 압축하지 않는(store) zip: [{ name, data: Uint8Array }] → Uint8Array */
+function zipStore(files) {
+  var enc = new TextEncoder(), parts = [], central = [], offset = 0, d = new Date();
+  var time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  var date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  files.forEach(function (f) {
+    var name = enc.encode(f.name), data = f.data, crc = crc32(data);
+    var lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, time, true); lh.setUint16(12, date, true); lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true); lh.setUint32(22, data.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, data);
+    var ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, time, true); ch.setUint16(14, date, true); ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true); ch.setUint32(24, data.length, true); ch.setUint16(28, name.length, true); ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + data.length;
+  });
+  var cdSize = central.reduce(function (s, a) { return s + a.length; }, 0);
+  var end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+  var all = parts.concat(central, [new Uint8Array(end.buffer)]), total = all.reduce(function (s, a) { return s + a.length; }, 0);
+  var out = new Uint8Array(total), p = 0;
+  all.forEach(function (a) { out.set(a, p); p += a.length; });
+  return out;
+}
+function xmlEsc(v) { return String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function colName(i) { var s = ''; i++; while (i > 0) { var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+function colIndex(ref) { var m = /^[A-Z]+/.exec(ref || ''), n = 0; if (!m) return -1; for (var i = 0; i < m[0].length; i++) n = n * 26 + (m[0].charCodeAt(i) - 64); return n - 1; }
+var XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+/** sheets: [{ name, rows: [[값...]], widths: [열 너비...] }] → .xlsx 바이트. 첫 줄은 굵게, 정수는 천 단위 쉼표 */
+function makeXlsx(sheets) {
+  var enc = new TextEncoder(), NS = 'http://schemas.openxmlformats.org/', head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  var files = [];
+  var add = function (name, text) { files.push({ name: name, data: enc.encode(head + text) }); };
+  add('[Content_Types].xml', '<Types xmlns="' + NS + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+    sheets.map(function (s, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'; }).join('') + '</Types>');
+  add('_rels/.rels', '<Relationships xmlns="' + NS + 'package/2006/relationships"><Relationship Id="rId1" Type="' + NS + 'officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+  add('xl/workbook.xml', '<workbook xmlns="' + NS + 'spreadsheetml/2006/main" xmlns:r="' + NS + 'officeDocument/2006/relationships"><sheets>' +
+    sheets.map(function (s, i) { return '<sheet name="' + xmlEsc(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join('') + '</sheets></workbook>');
+  add('xl/_rels/workbook.xml.rels', '<Relationships xmlns="' + NS + 'package/2006/relationships">' +
+    sheets.map(function (s, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join('') +
+    '<Relationship Id="rId' + (sheets.length + 1) + '" Type="' + NS + 'officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  add('xl/styles.xml', '<styleSheet xmlns="' + NS + 'spreadsheetml/2006/main">' +
+    '<fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts>' +
+    '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
+    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>' +
+    '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>');
+  sheets.forEach(function (s, i) {
+    var rows = s.rows.map(function (row, r) {
+      return '<row r="' + (r + 1) + '">' + row.map(function (v, c) {
+        var ref = colName(c) + (r + 1);
+        if (v === null || v === undefined || v === '') return '';
+        if (typeof v === 'number') {
+          if (!isFinite(v)) return '';
+          return '<c r="' + ref + '"' + (r === 0 ? ' s="1"' : Number.isInteger(v) ? ' s="2"' : '') + '><v>' + v + '</v></c>';
+        }
+        return '<c r="' + ref + '" t="inlineStr"' + (r === 0 ? ' s="1"' : '') + '><is><t xml:space="preserve">' + xmlEsc(v) + '</t></is></c>';
+      }).join('') + '</row>';
+    }).join('');
+    var cols = s.widths ? '<cols>' + s.widths.map(function (w, c) { return '<col min="' + (c + 1) + '" max="' + (c + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') + '</cols>' : '';
+    add('xl/worksheets/sheet' + (i + 1) + '.xml', '<worksheet xmlns="' + NS + 'spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+      cols + '<sheetData>' + rows + '</sheetData></worksheet>');
+  });
+  return zipStore(files);
+}
+function inflateRaw(raw) {
+  if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('이 브라우저는 압축된 엑셀 파일을 읽을 수 없어요'));
+  var stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+}
+/** zip 읽기 → Promise<Map(파일 이름 → 바이트)> (store·deflate, xml 파일만) */
+function unzip(buf) {
+  var u8 = new Uint8Array(buf), dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), eocd = -1;
+  for (var i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) { if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; } }
+  if (eocd < 0) return Promise.reject(new Error('엑셀 파일이 아니에요'));
+  var n = dv.getUint16(eocd + 10, true), p = dv.getUint32(eocd + 16, true), dec = new TextDecoder(), jobs = [];
+  function entry(name, method, raw) {
+    var job = method === 0 ? Promise.resolve(raw) : method === 8 ? inflateRaw(raw) : Promise.reject(new Error('읽을 수 없는 압축 방식이에요'));
+    return job.then(function (data) { return [name, data]; });
+  }
+  for (var k = 0; k < n; k++) {
+    if (p + 46 > u8.length || dv.getUint32(p, true) !== 0x02014b50) return Promise.reject(new Error('엑셀 파일이 손상됐어요'));
+    var method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nlen = dv.getUint16(p + 28, true);
+    var xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+    var name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    var start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+    if (/\.(xml|rels)$/.test(name)) jobs.push(entry(name, method, u8.subarray(start, start + csize)));
+    p += 46 + nlen + xlen + clen;
+  }
+  return Promise.all(jobs).then(function (pairs) { return new Map(pairs); });
+}
+/** .xlsx → Promise<[{ name, rows: [[문자열...]] }]> */
+function readXlsx(buf) {
+  return unzip(buf).then(function (files) {
+    var dec = new TextDecoder();
+    var xml = function (n) { var f = files.get(n); return f ? new DOMParser().parseFromString(dec.decode(f), 'application/xml') : null; };
+    var all = function (node, tag) { return Array.prototype.slice.call(node.getElementsByTagNameNS('*', tag)); };
+    var wb = xml('xl/workbook.xml');
+    if (!wb) throw new Error('엑셀 파일이 아니에요');
+    var target = {}, rels = xml('xl/_rels/workbook.xml.rels');
+    if (rels) all(rels, 'Relationship').forEach(function (r) { target[r.getAttribute('Id')] = r.getAttribute('Target'); });
+    var ss = xml('xl/sharedStrings.xml');
+    var strings = ss ? all(ss, 'si').map(function (si) { return all(si, 't').map(function (t) { return t.textContent; }).join(''); }) : [];
+    return all(wb, 'sheet').map(function (sh, i) {
+      var rid = sh.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id') || sh.getAttribute('r:id');
+      var t = target[rid] || ('worksheets/sheet' + (i + 1) + '.xml');
+      var doc = xml(t.charAt(0) === '/' ? t.slice(1) : 'xl/' + t.replace(/^\.\//, '')), rows = [];
+      if (doc) all(doc, 'row').forEach(function (row) {
+        var out = [], ri = (parseInt(row.getAttribute('r'), 10) || rows.length + 1) - 1;
+        all(row, 'c').forEach(function (c, ci) {
+          var col = colIndex(c.getAttribute('r')), type = c.getAttribute('t'), v = all(c, 'v')[0];
+          var val = type === 's' ? (strings[parseInt(v && v.textContent, 10)] || '') : type === 'inlineStr' ? all(c, 't').map(function (x) { return x.textContent; }).join('') : v ? v.textContent : '';
+          out[col >= 0 ? col : ci] = val;
+        });
+        rows[ri] = out;
+      });
+      return { name: sh.getAttribute('name') || '', rows: rows };
+    });
+  });
+}
+/** CSV(쉼표·탭) → [{ name, rows }] · 엑셀 한글 CSV(EUC-KR)도 읽음 */
+function parseCsv(buf) {
+  var text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { text = new TextDecoder('euc-kr').decode(buf); }
+  text = text.replace(/^﻿/, '');
+  var first = text.split(/\r?\n/)[0] || '';
+  var delim = (first.match(/\t/g) || []).length > (first.match(/,/g) || []).length ? '\t' : ',';
+  var rows = [], row = [], f = '', q = false;
+  for (var i = 0; i < text.length; i++) {
+    var ch = text[i];
+    if (q) { if (ch === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === delim) { row.push(f); f = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+    else f += ch;
+  }
+  if (f !== '' || row.length) { row.push(f); rows.push(row); }
+  return [{ name: '재료', rows: rows }];
+}
+
+/* ---------- 내보내기 (엑셀 시트 5개) ---------- */
+function roundWon(n) { return n !== null && isFinite(n) ? Math.round(n) : ''; }
+function workbookSheets(st) {
+  var menuRows = [['메뉴', '대분류', '소분류', '판매가(원)', '한 그릇 재료비(원)', '그중 공통 비용(원)', '원가율(%)', '목표 원가율(%)', '남는 금액(원)', '한 달 판매량(그릇)', '한 달 남는 금액(원)', '상태']];
+  var lineRows = [['메뉴', '재료', '한 그릇 사용량', '단위', '금액(원)']];
+  st.menus.forEach(function (m) {
+    var k = costOf(m, st), ms = C.monthlySales(m, st.operatingDays);
+    menuRows.push([m.name, m.major, m.minor, k.price === null ? '' : k.price, roundWon(k.cost), k.common ? roundWon(k.common) : '', k.rate === null ? '' : C.roundHalf(k.rate, 1),
+      targetOf(m), roundWon(k.margin), ms === null ? '' : ms, ms !== null && k.complete ? roundWon(k.margin * ms) : '', k.complete ? '계산 완료' : '입력 필요: ' + (k.issues[0] || '')]);
+    if (k.quick) lineRows.push([m.name, '(재료비 총액으로 적음)', '', '', roundWon(k.ingCost)]);
+    k.lines.forEach(function (l) { lineRows.push([m.name, l.ing ? l.ing.name : '(삭제된 재료)', C.num(l.item.qty), l.item.unit, l.ok ? roundWon(l.cost) : '']); });
+    (k.commonLines || []).forEach(function (x) { lineRows.push([m.name, '공통 비용: ' + x.label, '', '', roundWon(C.num(x.amount))]); });
+  });
+  var ingRows = [['재료 이름', '산 양', '단위', '포장 수', '산 가격(원)', '가격 종류', '비교 단가']];
+  st.ingredients.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); }).forEach(function (i) {
+    ingRows.push([i.name, C.num(i.packSize), i.packUnit, C.num(i.packCount) || 1, C.num(i.price), i.priceKind === 'actual' ? '실제 구매가' : '추정가', comparePriceText(i)]);
+  });
+  var commonRows = [['항목', '그릇당 금액(원)', '들어가는 메뉴']];
+  (st.commonCosts || []).forEach(function (x) {
+    commonRows.push([x.label, C.num(x.amount), st.menus.filter(function (m) { return commonApplies(x, m.id); }).map(function (m) { return m.name; }).join(', ')]);
+  });
+  var fixedRows = [['항목', '금액(원)']];
+  st.fixedCosts.forEach(function (f) { fixedRows.push([f.label || '추가한 비용', C.num(f.amount) >= 0 ? C.num(f.amount) : '']); });
+  fixedRows.push(['월 영업일수(일)', st.operatingDays]);
+  return [
+    { name: '메뉴 원가', rows: menuRows, widths: [18, 8, 12, 12, 16, 16, 10, 13, 13, 16, 16, 24] },
+    { name: '메뉴별 재료', rows: lineRows, widths: [18, 22, 14, 8, 12] },
+    { name: '재료', rows: ingRows, widths: [18, 10, 8, 9, 13, 12, 18] },
+    { name: '공통 비용', rows: commonRows, widths: [16, 16, 40] },
+    { name: '고정비', rows: fixedRows, widths: [18, 14] }
+  ];
+}
+function exportFileName(st) {
+  var store = String(st.storeName || '우리 가게').replace(/[\\/:*?"<>|]/g, '').trim().slice(0, 30) || '우리 가게';
+  return store + '_원가표_' + todayStr() + '.xlsx';
+}
+function xlsxBlob(st) { return new Blob([makeXlsx(workbookSheets(st))], { type: XLSX_TYPE }); }
+function downloadBlob(blob, name) {
+  var a = document.createElement('a'), url = URL.createObjectURL(blob);
+  a.href = url; a.download = name; a.style.display = 'none';
+  document.body.appendChild(a); a.click();
+  setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 2000);
+}
+function exportXlsx() {
+  var st = S();
+  downloadBlob(xlsxBlob(st), exportFileName(st));
+  toast('엑셀 파일을 내려받았어요. 메뉴 원가·메뉴별 재료·재료·공통 비용·고정비 5개 시트가 들어 있어요.');
+}
+function shareXlsx() {
+  var st = S(), name = exportFileName(st), blob = xlsxBlob(st), file;
+  try { file = new File([blob], name, { type: XLSX_TYPE }); } catch (e) { file = null; }
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: name }).catch(function (err) { if (err && err.name !== 'AbortError') { downloadBlob(blob, name); toast('보내지 못해서 파일로 내려받았어요.'); } });
+    return;
+  }
+  downloadBlob(blob, name);
+  toast('이 기기에서는 파일을 바로 보낼 수 없어 내려받았어요. 카카오톡 PC 버전에서 파일을 첨부해 주세요.');
+}
+
+/* ---------- 공유 (카카오톡 등) ---------- */
+function shareText(st) {
+  var lines = ['[' + (st.storeName || '우리 가게') + '] 메뉴 원가표 (' + todayStr() + ')'];
+  st.menus.forEach(function (m) {
+    var k = costOf(m, st);
+    lines.push('• ' + m.name + ': ' + (k.complete ? '판매가 ' + won(k.price) + ' · 재료비 ' + won(k.cost) + ' · 원가율 ' + pct(k.rate) + ' · 남는 금액 ' + won(k.margin) : '아직 계산 전'));
+  });
+  if (!st.menus.length) lines.push('아직 등록한 메뉴가 없어요.');
+  var b = computeBep(st), p = computeProfit(st);
+  if (b.ok) lines.push('손익분기점: 하루 ' + C.fmtNumber(b.daily, 0) + '그릇 (한 달 고정비 ' + C.fmtManwon(b.fixedTotal) + ')');
+  if (p.ok) lines.push('한 달 예상 이익: ' + (p.profit < 0 ? '−' : '') + roughWon(Math.abs(p.profit)));
+  lines.push('', '우리 가게 원가 계산기로 계산했어요');
+  return lines.join('\n');
+}
+function copyText(text, done) {
+  var fallback = function () {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    if (ok) done(); else toast('복사하지 못했어요. 위의 글을 길게 눌러 복사해 주세요.', { type: 'error' });
+  };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+}
+function shareSummary() {
+  var st = S(), text = shareText(st), title = (st.storeName || '우리 가게') + ' 메뉴 원가표';
+  var copied = function () { toast('원가표를 복사했어요. 카카오톡 대화창에 붙여 넣어 주세요.'); };
+  if (navigator.share) {
+    navigator.share({ title: title, text: text }).catch(function (err) { if (err && err.name !== 'AbortError') copyText(text, copied); });
+  } else copyText(text, copied);
+}
+
+/* ---------- 엑셀에서 재료 불러오기 ---------- */
+var IMPORT_COLS = {
+  name: ['재료이름', '재료명', '재료', '이름', '품목', '품명'],
+  packSize: ['산양', '양', '용량', '중량', '규격'],
+  packUnit: ['단위'],
+  packCount: ['포장수', '포장', '개수', '수량'],
+  price: ['산가격', '가격', '금액', '구매가', '단가'],
+  priceKind: ['가격종류']
+};
+function headKey(h) { return C.normName(String(h || '').replace(/\(.*?\)/g, '')); }
+function normUnit(u) {
+  var s = String(u || '').trim().toLowerCase();
+  var map = { g: 'g', '그램': 'g', kg: 'kg', '킬로': 'kg', '키로': 'kg', '킬로그램': 'kg', ml: 'mL', '밀리리터': 'mL', l: 'L', '리터': 'L', '개': '개', ea: '개', '알': '개', '장': '개', '봉': '개', '팩': '개', '통': '개' };
+  return map[s] || null;
+}
+/** 시트에서 재료 줄 읽기: ‘재료’ 시트(없으면 첫 시트)에서 제목 줄을 찾아 열을 맞춤 */
+function ingRowsFromSheets(sheets) {
+  var sheet = sheets.filter(function (s) { return /재료/.test(s.name) && !/메뉴/.test(s.name); })[0] || sheets[0];
+  if (!sheet) return { error: '시트가 없어요' };
+  var rows = sheet.rows, hi = -1, cols = {};
+  for (var r = 0; r < Math.min(rows.length, 10) && hi < 0; r++) {
+    var row = rows[r] || [], keys = [];
+    for (var c = 0; c < row.length; c++) keys[c] = headKey(row[c]);
+    cols = {};
+    Object.keys(IMPORT_COLS).forEach(function (field) {
+      for (var a = 0; a < IMPORT_COLS[field].length && cols[field] === undefined; a++) {
+        var at = keys.indexOf(IMPORT_COLS[field][a]);
+        if (at >= 0) cols[field] = at;
+      }
+    });
+    if (cols.name !== undefined && cols.price !== undefined) hi = r;
+  }
+  if (hi < 0) return { error: '‘재료 이름’과 ‘산 가격’ 제목이 있는 줄을 찾지 못했어요' };
+  var out = [];
+  for (var i = hi + 1; i < rows.length; i++) {
+    var rw = rows[i] || [];
+    var get = function (f) { var v = cols[f] === undefined ? '' : rw[cols[f]]; return String(v === undefined || v === null ? '' : v).trim(); };
+    var rec = { line: i + 1, name: get('name'), packSize: get('packSize'), packUnit: get('packUnit'), packCount: get('packCount'), price: get('price'), priceKind: get('priceKind'), hasKind: cols.priceKind !== undefined };
+    if (!rec.name && !rec.packSize && !rec.price) continue; // 빈 줄
+    out.push(rec);
+  }
+  return { sheet: sheet.name, rows: out };
+}
+/** 불러오기 계획: 새로 추가 / 바뀜 / 그대로 / 못 읽은 줄 */
+function planIngImport(st, rows) {
+  var adds = [], updates = [], same = [], errors = [], seen = {};
+  rows.forEach(function (r) {
+    var bad = function (why) { errors.push({ line: r.line, name: r.name, reason: why }); };
+    var name = r.name.slice(0, 40);
+    if (!name) return bad('재료 이름이 비어 있어요');
+    var key = C.normName(name);
+    if (seen[key]) return bad('같은 재료가 위에 또 있어요');
+    seen[key] = true;
+    var size = C.num(r.packSize), unit = normUnit(r.packUnit), count = r.packCount === '' ? 1 : C.num(r.packCount), price = C.num(r.price);
+    if (!(size > 0 && isFinite(size))) return bad('산 양을 0보다 큰 숫자로 적어 주세요');
+    if (!unit) return bad('단위는 g·kg·mL·L·개 중 하나로 적어 주세요');
+    if (!(count > 0 && isFinite(count))) return bad('포장 수를 1 이상의 숫자로 적어 주세요');
+    if (!(price > 0 && isFinite(price))) return bad('산 가격을 0보다 큰 숫자로 적어 주세요');
+    var old = st.ingredients.filter(function (i) { return C.normName(i.name) === key; })[0];
+    var kind = r.hasKind && r.priceKind ? (/실제/.test(r.priceKind) ? 'actual' : 'estimate') : (old ? old.priceKind : 'estimate');
+    var data = { name: name, packSize: size, packUnit: unit, packCount: count, price: price, priceKind: kind };
+    if (!old) { adds.push(data); return; }
+    if (menusUsing(st, old.id).length && C.unitDim(unit) !== C.unitDim(old.packUnit)) return bad('메뉴에서 ' + C.DIM_NAME[C.unitDim(old.packUnit)] + ' 단위로 쓰고 있어서 단위를 ' + unit + '(으)로 바꿀 수 없어요');
+    var changes = [];
+    if (C.num(old.price) !== price) changes.push('가격 ' + won(old.price) + ' → ' + won(price));
+    if (C.num(old.packSize) !== size || old.packUnit !== unit || (C.num(old.packCount) || 1) !== count) changes.push('산 양 ' + packText(old) + ' → ' + packText(data));
+    if (old.priceKind !== kind) changes.push(kind === 'actual' ? '실제 구매가로' : '추정가로');
+    if (changes.length) updates.push({ ing: old, data: data, changes: changes }); else same.push(old);
+  });
+  return { adds: adds, updates: updates, same: same, errors: errors };
+}
+function readImportFile(file) {
+  return file.arrayBuffer().then(function (buf) {
+    var u8 = new Uint8Array(buf);
+    if (u8.length > 4 && u8[0] === 0x50 && u8[1] === 0x4b) return readXlsx(buf);
+    if (/\.xls$/i.test(file.name) || (u8[0] === 0xD0 && u8[1] === 0xCF)) throw new Error('옛날 엑셀(.xls) 파일은 읽을 수 없어요. 엑셀에서 ‘다른 이름으로 저장 → Excel 통합 문서(.xlsx)’로 저장해 주세요.');
+    return parseCsv(u8);
+  });
+}
+function importIngredients(file) {
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) { toast('파일이 너무 커요(5MB까지).', { type: 'error' }); return; }
+  readImportFile(file).then(function (sheets) {
+    var got = ingRowsFromSheets(sheets);
+    if (got.error) { toast(got.error + '. 내려받은 엑셀 파일의 ‘재료’ 시트 모양으로 적어 주세요.', { type: 'error' }); return; }
+    openImportSheet(planIngImport(S(), got.rows), file.name);
+  }).catch(function (err) {
+    console.warn(err);
+    toast((err && err.message) || '파일을 읽지 못했어요.', { type: 'error' });
+  });
+}
+function openImportSheet(plan, fileName) {
+  App.ui.importPlan = plan;
+  var n = plan.adds.length + plan.updates.length;
+  var list = function (items, fn) { return '<ul class="stack-sm" style="margin:4px 0 0;padding-left:20px">' + items.slice(0, 30).map(fn).join('') + (items.length > 30 ? '<li>외 ' + (items.length - 30) + '개</li>' : '') + '</ul>'; };
+  Sheet.open('import', sheetHead('엑셀에서 재료 불러오기', fileName) +
+    '<div class="stack-sm" id="import-summary">' +
+    '<p><b>새 재료 ' + plan.adds.length + '개</b> · <b>바뀌는 재료 ' + plan.updates.length + '개</b> · 그대로 ' + plan.same.length + '개' + (plan.errors.length ? ' · <b>못 읽은 줄 ' + plan.errors.length + '개</b>' : '') + '</p>' +
+    (plan.adds.length ? '<div class="card-sub small"><b>새로 추가</b>' + list(plan.adds, function (x) { return '<li>' + esc(x.name) + ' · ' + esc(packText(x)) + ' ' + won(x.price) + '</li>'; }) + '</div>' : '') +
+    (plan.updates.length ? '<div class="card-sub small"><b>바뀌는 재료</b> <span class="tiny">(이 재료를 쓰는 메뉴 원가도 바뀌어요)</span>' + list(plan.updates, function (x) { return '<li>' + esc(x.ing.name) + ': ' + esc(x.changes.join(', ')) + '</li>'; }) + '</div>' : '') +
+    (plan.errors.length ? '<div class="notice notice-warn small"><b>못 읽은 줄</b> <span class="tiny">(이 줄은 건너뛰어요)</span>' + list(plan.errors, function (x) { return '<li>' + x.line + '번째 줄' + (x.name ? ' ' + esc(x.name) : '') + ': ' + esc(x.reason) + '</li>'; }) + '</div>' : '') +
+    (n ? '' : '<p class="muted">새로 넣거나 바꿀 재료가 없어요.</p>') + '</div>' +
+    '<div class="sheet-actions">' + (n ? '<button type="button" class="btn btn-primary" data-act="import-apply">' + n + '개 불러오기</button>' : '') +
+    '<button type="button" class="btn btn-ghost" data-act="sheet-close">' + (n ? '취소' : '닫기') + '</button></div>');
+}
+function applyImport() {
+  var plan = App.ui.importPlan;
+  if (!plan) return;
+  var undo = makeUndo(), now = nowIso();
+  commit(function (s) {
+    plan.adds.forEach(function (d) { s.ingredients.push(Object.assign({ id: newId('i'), updatedAt: now }, d)); });
+    plan.updates.forEach(function (u) {
+      var i = findIng(s, u.ing.id);
+      if (!i) return;
+      Object.assign(i, u.data, { name: i.name, updatedAt: now });
+      menusUsing(s, i.id).forEach(function (m) { m.updatedAt = now; });
+    });
+  }, { render: false });
+  App.ui.importPlan = null;
+  Sheet.close().then(function () {
+    render();
+    toast('재료 ' + plan.adds.length + '개를 추가하고 ' + plan.updates.length + '개를 바꿨어요.', { action: { label: '되돌리기', fn: undo } });
+  });
+}
+
+/* ---------- 내보내기·공유 화면 ---------- */
+Screens.share = {
+  render: function (r) {
+    var st = S(), c = r.ctx;
+    App.title = '내보내기·공유';
+    return topbar({ title: '내보내기·공유', back: href(c, 'home') }) +
+      '<main id="main" class="stack" tabindex="-1"><h1>내보내기·공유</h1>' + demoBanner() +
+      '<section class="card stack-sm" aria-labelledby="sh-kakao"><h2 id="sh-kakao">카카오톡으로 원가표 보내기</h2>' +
+      '<p class="muted small">휴대폰에서 누르면 공유 창이 열려요. 거기서 카카오톡을 고르면 돼요. 컴퓨터에서는 글이 복사돼요.</p>' +
+      '<textarea class="input" id="share-text" rows="7" readonly aria-label="보낼 원가표 글" style="font-size:15px;line-height:1.5;height:auto">' + esc(shareText(st)) + '</textarea>' +
+      '<button type="button" class="btn btn-primary" data-act="share-text">원가표 보내기</button></section>' +
+      '<section class="card stack-sm" aria-labelledby="sh-xlsx"><h2 id="sh-xlsx">엑셀 파일</h2>' +
+      '<p class="muted small">메뉴 원가·메뉴별 재료·재료·공통 비용·고정비를 엑셀 파일 하나로 만들어요. 세무사님께 보내거나 백업으로 보관하세요.</p>' +
+      '<button type="button" class="btn btn-secondary" data-act="export-xlsx">엑셀 파일 내려받기</button>' +
+      '<button type="button" class="btn btn-ghost" data-act="share-xlsx">엑셀 파일 보내기 (카카오톡 등)</button></section>' +
+      '<section class="card stack-sm" aria-labelledby="sh-print"><h2 id="sh-print">인쇄</h2>' +
+      '<p class="muted small">주방에 붙여 둘 원가표를 종이로 뽑거나 PDF로 저장해요.</p>' +
+      '<a class="btn btn-secondary" href="' + href(c, 'print') + '">원가표 인쇄하기 · PDF로 저장</a></section>' +
+      '<section class="card stack-sm" aria-labelledby="sh-import"><h2 id="sh-import">엑셀에서 재료 불러오기</h2>' +
+      '<p class="muted small">위에서 내려받은 엑셀 파일의 ‘재료’ 시트를 고쳐서 불러오면 가격이 한꺼번에 바뀌어요. 새 재료는 추가되고, 이름이 같은 재료는 바뀌어요. 불러오기 전에 무엇이 바뀌는지 먼저 보여 드려요.</p>' +
+      '<p class="tiny">제목 줄: 재료 이름 · 산 양 · 단위(g·kg·mL·L·개) · 포장 수 · 산 가격(원) · 가격 종류 / .xlsx·.csv 파일</p>' +
+      '<input type="file" id="import-file" class="visually-hidden" accept=".xlsx,.csv,' + XLSX_TYPE + ',text/csv" data-change="import-file" tabindex="-1" aria-hidden="true">' +
+      '<button type="button" class="btn btn-secondary" data-act="import-pick">엑셀 파일 고르기</button></section>' +
+      '</main>';
+  }
+};
+
+/* ---------- 인쇄용 원가표 ---------- */
+Screens.print = {
+  render: function (r) {
+    var st = S(), c = r.ctx;
+    App.title = '원가표 인쇄';
+    var rows = st.menus.map(function (m) { return { m: m, k: costOf(m, st) }; });
+    var td = function (v, num) { return '<td' + (num ? ' class="num"' : '') + '>' + v + '</td>'; };
+    var menuTable = '<table class="print-table" id="print-menus"><caption>메뉴별 원가</caption><thead><tr><th>메뉴</th><th class="num">판매가</th><th class="num">한 그릇 재료비</th><th class="num">원가율</th><th class="num">남는 금액</th></tr></thead><tbody>' +
+      rows.map(function (x) {
+        return '<tr>' + td(esc(x.m.name)) + td(won(x.k.price), 1) + td(won(x.k.cost), 1) + td(x.k.complete ? pct(x.k.rate) : '입력 필요', 1) + td(won(x.k.margin), 1) + '</tr>';
+      }).join('') + '</tbody></table>';
+    var recipes = rows.map(function (x) {
+      var k = x.k, body = k.quick ? '<tr>' + td('재료비 총액으로 적음') + td('') + td(won(k.ingCost), 1) + '</tr>'
+        : k.lines.map(function (l) { return '<tr>' + td(esc(l.ing ? l.ing.name : '(삭제된 재료)')) + td(esc(C.fmtQty(l.item.qty, l.item.unit)), 1) + td(l.ok ? won(l.cost) : '–', 1) + '</tr>'; }).join('');
+      body += (k.commonLines || []).map(function (cc) { return '<tr>' + td('공통 비용: ' + esc(cc.label)) + td('') + td(won(C.num(cc.amount)), 1) + '</tr>'; }).join('');
+      return '<table class="print-table recipe"><caption>' + esc(x.m.name) + ' · 판매가 ' + won(k.price) + ' · 원가율 ' + pct(k.rate) + '</caption><thead><tr><th>재료</th><th class="num">한 그릇</th><th class="num">금액</th></tr></thead><tbody>' +
+        body + '<tr class="sum">' + td('합계') + td('') + td(won(k.cost), 1) + '</tr></tbody></table>';
+    }).join('');
+    var ingTable = st.ingredients.length ? '<table class="print-table"><caption>재료 가격</caption><thead><tr><th>재료</th><th>산 양</th><th class="num">산 가격</th><th>비교 단가</th></tr></thead><tbody>' +
+      st.ingredients.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'ko'); }).map(function (i) {
+        return '<tr>' + td(esc(i.name)) + td(esc(packText(i))) + td(won(i.price), 1) + td(esc(comparePriceText(i))) + '</tr>';
+      }).join('') + '</tbody></table>' : '';
+    var b = computeBep(st), p = computeProfit(st);
+    return topbar({ title: '원가표 인쇄', back: href(c, 'share') }) +
+      '<main id="main" class="stack print-page" tabindex="-1">' +
+      '<div class="no-print stack-sm"><button type="button" class="btn btn-primary" data-act="print">인쇄하기 · PDF로 저장</button>' +
+      '<p class="tiny">인쇄 창에서 ‘대상’을 ‘PDF로 저장’으로 바꾸면 파일로 저장돼요.</p></div>' +
+      '<div><h1>' + esc(st.storeName || '우리 가게') + ' 메뉴 원가표</h1><p class="tiny">' + todayStr() + ' 기준 · 우리 가게 원가 계산기</p></div>' +
+      (rows.length ? menuTable + recipes : '<p class="muted">아직 등록한 메뉴가 없어요.</p>') + ingTable +
+      '<p class="small">한 달 고정비 ' + won(b.fixedTotal) + (b.ok ? ' · 손익분기점 하루 ' + C.fmtNumber(b.daily, 0) + '그릇' : '') + (p.ok ? ' · 한 달 예상 이익 ' + (p.profit < 0 ? '−' : '') + won(Math.abs(p.profit)) : '') + '</p>' +
+      '</main>';
+  }
+};
+
 /* ---------- 설정 ---------- */
 function consentExplainHtml() {
   return '<div class="card-sub stack-sm small">' +
@@ -3093,7 +3807,7 @@ function openPriceSheet() {
     function (sheet) {
       var form = $('#price-form', sheet);
       var upd = function () {
-        var k = C.menuCost(Object.assign({}, m, { price: form.price.value }), ingMapOf(st));
+        var k = C.menuCost(Object.assign({}, m, { price: form.price.value }), ingMapOf(st), commonFor(m.id, st));
         var sp = costReady(k) ? C.suggestPrice(k.cost, targetOf(m)) : null;
         $('#pf-preview', sheet).innerHTML = (k.rate === null ? '판매가를 적으면 원가율을 다시 계산해요.' :
           '원가율 <b>' + pct(k.rate) + '</b> · 남는 금액 <b>' + won(k.margin) + '</b><br>' + esc(rateSentence(k.rate))) +
@@ -3190,6 +3904,7 @@ var Actions = {
       x.items = (x.items || []).map(function (it) { return Object.assign({}, it, { id: newId('l') }); });
       x.monthlySales = null; x.dailySales = null; // 판매량은 메뉴마다 달라서 비워 둠
       s.menus.splice(s.menus.indexOf(src) + 1, 0, x);
+      setMenuCommon(s, id, commonFor(src.id, s).map(function (cc) { return cc.id; }));
     }, { render: false });
     App.ui.focusAfter = 'mf-name';
     go(href(c, 'menu/' + encodeURIComponent(id) + '/edit'));
@@ -3247,6 +3962,18 @@ var Actions = {
     });
   },
   'new-ing': function () { openIngSheet(null); },
+  'new-common': function () { openCommonSheet(null); },
+  'export-xlsx': function () { exportXlsx(); },
+  'share-xlsx': function () { shareXlsx(); },
+  'share-text': function () { shareSummary(); },
+  'print': function () { window.print(); },
+  'import-pick': function () { var f = $('#import-file'); if (f) { f.value = ''; f.click(); } },
+  'import-apply': function () { applyImport(); },
+  'bulk-save': function () { saveBulkPrices(); },
+  'bulk-cancel': function () { var c = ctx(); App.ui.bulk = null; go(href(c, 'ingredients')); },
+  'edit-common': function (el) { openCommonSheet(el.dataset.id); },
+  'delete-common': function (el) { deleteCommon(el.dataset.id); },
+  'common-preset': function (el) { var f = $('#cf-label'); if (f) { f.value = el.dataset.name; var a = $('#cf-amount'); if (a) a.focus(); } },
   'edit-ing': function (el) { openIngSheet(el.dataset.id); },
   'delete-ing': function (el) { deleteIngredient(el.dataset.id); },
   'copy-keyword': function () { copyKeyword(); },
@@ -3375,11 +4102,19 @@ var Inputs = {
   },
   'ratio-text': function (el) { App.ui.ratioText = el.value; },
   'store-name': function (el) { commit(function (s) { s.storeName = el.value.slice(0, 40); }, { render: false }); },
-  'menu-search': function (el) { App.ui.menuQuery = el.value.slice(0, 40); refreshMenuList(); }
+  'menu-search': function (el) { App.ui.menuQuery = el.value.slice(0, 40); refreshMenuList(); },
+  'bulk-price': function (el) {
+    var b = bulkState(ctx()), raw = el.value.trim(), n = C.num(raw);
+    b.vals[el.dataset.id] = el.value;
+    setInlineError(el, raw !== '' && n > 0 && isFinite(n) ? '' : '0보다 큰 금액');
+    var pv = $('#bulk-preview'); if (pv) pv.innerHTML = bulkPreviewHtml(S());
+  }
 };
 var Changes = {
   'switch-menu': function (el) { go(href(ctx(), 'menu/' + encodeURIComponent(el.value))); },
   'menu-sort': function (el) { App.ui.menuSort = el.value; refreshMenuList(); },
+  'bulk-actual': function (el) { bulkState(ctx()).actual = el.checked; },
+  'import-file': function (el) { importIngredients(el.files && el.files[0]); },
   'sales-mode': function (el) {
     var id = App.route.id;
     commit(function (s) { findMenu(s, id).salesMode = el.value === 'daily' ? 'daily' : 'monthly'; });
@@ -3392,6 +4127,14 @@ var Changes = {
     var e = $('#e-minor'); if (e) e.hidden = true;
   },
   'draft-minor': function (el) { var d = currentDraft(); if (d) { d.minor = el.value; d.dirty = true; } },
+  'draft-common': function (el) {
+    var d = currentDraft(); if (!d) return;
+    var id = el.dataset.id;
+    d.commonSel = (d.commonSel || []).filter(function (x) { return x !== id; });
+    if (el.checked) d.commonSel.push(id);
+    d.dirty = true;
+    var sum = $('#draft-summary'); if (sum) sum.innerHTML = draftSummaryHtml(d, S());
+  },
   'cost-mode': function (el) {
     var d = currentDraft(); if (!d) return;
     d.costMode = el.value === 'items' ? 'items' : 'quick'; d.dirty = true;
@@ -3432,7 +4175,7 @@ var Changes = {
 };
 var Submits = {
   'save-menu': saveMenu, 'line-confirm': submitLine, 'ing-save': saveIngredient, 'quote-save': saveQuote,
-  'price-save': savePrice, 'target-save': saveTarget, 'store-setup': saveStoreSetup
+  'price-save': savePrice, 'target-save': saveTarget, 'store-setup': saveStoreSetup, 'common-save': saveCommon
 };
 function confirmLeave(target) {
   confirmSheet({
@@ -3538,7 +4281,7 @@ function boot() {
     initP.then(startApp);
   }
 }
-window.__LW_DEBUG__ = { App: App, Data: Data, Account: Account, Backend: Backend, computeBep: computeBep };
+window.__LW_DEBUG__ = { App: App, Data: Data, Account: Account, Backend: Backend, computeBep: computeBep, xlsx: { make: makeXlsx, read: readXlsx, sheets: workbookSheets } };
 boot();
 })();
 </script>
