@@ -21,7 +21,9 @@
 <script>
   window.APP_CONFIG = {
     SUPABASE_URL: 'https://oqajcphrriiacqhfchps.supabase.co',
-    SUPABASE_ANON_KEY: 'sb_publishable_O48BzryIdbAqiBOdUXfcDg_u9GVUbvh'
+    SUPABASE_ANON_KEY: 'sb_publishable_O48BzryIdbAqiBOdUXfcDg_u9GVUbvh',
+    // 개인정보처리방침에 보이는 '개인정보 문의 연락처' (예: 팀 대표 이메일). 출시 전에 꼭 채워 주세요
+    PRIVACY_CONTACT: ''
   };
 </script>
 
@@ -790,26 +792,90 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     return { ok: true, avgSales: avgSales, avgMargin: avgMargin, items: items, count: list.length };
   }
   /**
-   * 한 달 예상 이익 = Σ(판매가 − 재료비) × 월 판매량 − 한 달 고정비
-   * rows: [{ price, cost, monthly, complete }] · 계산이 덜 된 메뉴와 판매량을 안 적은 메뉴는 빼고 따로 알려 줌
+   * 한 달 예상 이익 = Σ(판매가 − 재료비 − 수수료·부가세) × 월 판매량 − 한 달 고정비
+   * rows: [{ price, cost, monthly, complete, deduct(한 그릇 수수료·부가세, 없으면 0) }] · 계산이 덜 된 메뉴와 판매량을 안 적은 메뉴는 빼고 따로 알려 줌
    */
   function monthlyProfit(rows, fixedTotal) {
     var F = num(fixedTotal);
     if (!(F >= 0)) F = 0;
-    var included = [], noSales = [], incomplete = [], revenue = 0, material = 0, bowls = 0;
+    var included = [], noSales = [], incomplete = [], revenue = 0, material = 0, deduct = 0, bowls = 0;
     (rows || []).forEach(function (r) {
       if (!r || !r.complete) { incomplete.push(r); return; }
       var ms = num(r.monthly);
       if (!(ms >= 0) || !isFinite(ms)) { noSales.push(r); return; }
       included.push(r);
-      revenue += num(r.price) * ms; material += num(r.cost) * ms; bowls += ms;
+      var dd = num(r.deduct);
+      revenue += num(r.price) * ms; material += num(r.cost) * ms; deduct += (dd > 0 ? dd : 0) * ms; bowls += ms;
     });
-    var gross = revenue - material;
+    var gross = revenue - material - deduct;
     return {
-      ok: included.length > 0, revenue: revenue, material: material, gross: gross, fixedTotal: F,
+      ok: included.length > 0, revenue: revenue, material: material, deduct: deduct, gross: gross, fixedTotal: F,
       profit: included.length ? gross - F : null, bowls: bowls, included: included, noSales: noSales, incomplete: incomplete
     };
   }
+  /* ---------- 수수료·부가세 ---------- */
+  /** 설정 정리: 비율은 0~100(%), 벗어나면 0 */
+  function normFees(f) {
+    f = f || {};
+    var pctOk = function (v) { v = num(v); return v >= 0 && v <= 100 ? v : 0; };
+    return { cardRate: pctOk(f.cardRate), deliveryShare: pctOk(f.deliveryShare), deliveryRate: pctOk(f.deliveryRate), vatIncluded: !!f.vatIncluded };
+  }
+  function feesActive(f) {
+    f = normFees(f);
+    return f.vatIncluded || f.cardRate > 0 || (f.deliveryShare > 0 && f.deliveryRate > 0);
+  }
+  /**
+   * 판매가 한 그릇에서 빠지는 돈
+   * 부가세 = 판매가에 포함이면 판매가 ÷ 11 (10%)
+   * 평균 수수료율 = 매장 주문 비율 × 카드 수수료 + 배달 주문 비율 × 배달앱 수수료, 수수료 = 판매가 × 평균 수수료율
+   */
+  function salesDeduct(price, f) {
+    f = normFees(f);
+    var p = num(price);
+    if (!(p > 0)) return { vat: 0, fee: 0, total: 0, feeRate: 0 };
+    var feeRate = (100 - f.deliveryShare) / 100 * f.cardRate + f.deliveryShare / 100 * f.deliveryRate;
+    var vat = f.vatIncluded ? p / 11 : 0, fee = p * feeRate / 100;
+    return { vat: vat, fee: fee, total: vat + fee, feeRate: feeRate };
+  }
+
+  /* ---------- 입력 실수 확인 (단위 1000배 차이, 말이 안 되는 원가율) ---------- */
+  var SANITY = { lowRate: 5, highRate: 150, maxUse: { weight: 5000, volume: 5000, count: 100 }, maxPerK: 500000, minPerK: 20, maxPerEa: 500000, minPerEa: 1 };
+  /** 메뉴 계산 결과에서 의심스러운 점: [{ kind: line|use|high|low, text, ingId }] */
+  function sanityIssues(k) {
+    var out = [];
+    if (!k) return out;
+    (k.lines || []).forEach(function (l) {
+      if (!l || !l.ok || !l.ing) return;
+      var dim = unitDim(l.item && l.item.unit);
+      if (k.price > 0 && l.cost > k.price) {
+        out.push({ kind: 'line', ingId: l.ing.id, text: l.ing.name + ' 한 가지 값이 ' + fmtWon(l.cost) + '으로 판매가보다 비싸요. 산 양이나 쓰는 양의 단위(kg·g, L·mL)를 확인해 주세요.' });
+      } else if (dim && SANITY.maxUse[dim] && l.use > SANITY.maxUse[dim]) {
+        out.push({ kind: 'use', ingId: l.ing.id, text: l.ing.name + ': 한 그릇에 쓰는 양(' + fmtQty(l.item.qty, l.item.unit) + ')이 너무 많아요. 단위를 확인해 주세요.' });
+      }
+    });
+    if (k.rate !== null && k.rate !== undefined && isFinite(k.rate) && k.cost > 0) {
+      if (k.rate > SANITY.highRate && !out.length) out.push({ kind: 'high', text: '원가율이 ' + fmtPct(k.rate) + '예요. 판매가나 단위를 잘못 적지 않았는지 확인해 주세요.' });
+      else if (k.rate < SANITY.lowRate) out.push({ kind: 'low', text: '원가율이 ' + fmtPct(k.rate) + '로 너무 낮아요. 재료를 빠뜨렸거나 단위(kg·g)를 잘못 골랐을 수 있어요.' });
+    }
+    return out;
+  }
+  /** 재료 하나의 단가가 말이 안 되게 비싸거나 싼지: { kind: high|low, text } 또는 null */
+  function ingSanity(ing) {
+    if (!ing || ing.made) return null;
+    var up = unitPrice(ing), dim = unitDim(ing.packUnit);
+    if (up === null || !dim) return null;
+    var money = function (v) { return fmtNumber(v, v < 10 ? 2 : 0) + '원'; };
+    if (dim === 'count') {
+      if (up > SANITY.maxPerEa) return { kind: 'high', text: '1개에 ' + money(up) + '이에요. 산 양(개수)이나 가격을 확인해 주세요.' };
+      if (up < SANITY.minPerEa) return { kind: 'low', text: '1개에 ' + money(up) + '이에요. 산 양(개수)이나 가격을 확인해 주세요.' };
+      return null;
+    }
+    var perK = up * 1000, label = dim === 'weight' ? '1kg' : '1L';
+    if (perK > SANITY.maxPerK) return { kind: 'high', text: label + '에 ' + money(perK) + '이에요. 산 양 단위를 ' + (dim === 'weight' ? 'kg 대신 g' : 'L 대신 mL') + '으로 잘못 고르지 않았나요?' };
+    if (perK < SANITY.minPerK) return { kind: 'low', text: label + '에 ' + money(perK) + '이에요. 산 양 단위를 ' + (dim === 'weight' ? 'g 대신 kg' : 'mL 대신 L') + '으로 잘못 고르지 않았나요?' };
+    return null;
+  }
+
   /** 여러 메뉴: 각 메뉴의 남는 금액 × (비율 ÷ 비율 합) 의 합 */
   function weightedMargin(mix) {
     var sum = 0;
@@ -878,6 +944,7 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
     normName: normName, peerAverage: peerAverage, PEER_MIN_STORES: PEER_MIN_STORES, PEER_MAX_RATE: PEER_MAX_RATE, ceilSafe: ceilSafe, breakEven: breakEven, weightedMargin: weightedMargin,
     suggestPrice: suggestPrice, monthlyProfit: monthlyProfit, menuQuadrants: menuQuadrants,
     madeCost: madeCost, resolveMade: resolveMade, linesCost: linesCost, optionCost: optionCost, setCost: setCost, priceChange: priceChange,
+    normFees: normFees, feesActive: feesActive, salesDeduct: salesDeduct, sanityIssues: sanityIssues, ingSanity: ingSanity, SANITY: SANITY,
     parseRatio: parseRatio, compareRate: compareRate, roundHalf: roundHalf, fmtNumber: fmtNumber, fmtWon: fmtWon, fmtPct: fmtPct,
     fmtPt: fmtPt, fmtQty: fmtQty, fmtManwon: fmtManwon
   };
@@ -1109,7 +1176,7 @@ function defaultFixedCosts() {
 function emptyState() {
   return {
     v: 1, storeName: '', menus: [], ingredients: [], quotes: [], commonCosts: [], sets: [], priceLog: [], fixedCosts: defaultFixedCosts(), operatingDays: 30,
-    bep: { mode: 'single', menuId: null, mix: [] }, prefs: { showPeer: false }, updatedAt: null
+    bep: { mode: 'single', menuId: null, mix: [] }, prefs: { showPeer: false }, fees: C.normFees(null), updatedAt: null
   };
 }
 function demoState() {
@@ -1209,6 +1276,7 @@ function normalizeState(raw) {
   s.bep = Object.assign({ mode: 'single', menuId: null, mix: [] }, raw.bep || {});
   if (!Array.isArray(s.bep.mix)) s.bep.mix = [];
   s.prefs = Object.assign({ showPeer: false }, raw.prefs || {});
+  s.fees = C.normFees(raw.fees);
   s.updatedAt = raw.updatedAt || null;
   syncMade(s);
   return s;
@@ -1311,6 +1379,16 @@ function commonApplies(cc, menuId) {
 }
 function commonFor(menuId, st) { return (st.commonCosts || []).filter(function (cc) { return commonApplies(cc, menuId); }); }
 function costOf(menu, st) { return C.menuCost(menu, ingMapOf(st), commonFor(menu.id, st)); }
+/* ---------- 수수료·부가세 (설정 › 수수료·부가세) ---------- */
+function feesOn(st) { return C.feesActive(st && st.fees); }
+function dedOf(k, st) { return C.salesDeduct(k && k.price, st && st.fees); }
+/** 수수료·부가세까지 뺀 한 그릇 남는 금액 (설정이 없으면 재료비만 뺀 금액과 같음) */
+function netOf(k, st) { return k && k.margin !== null && k.margin !== undefined ? k.margin - dedOf(k, st).total : null; }
+function feesNoteText(st) {
+  return (feesOn(st) ? '설정에 적은 카드·배달앱 수수료와 부가세를 뺀 금액이에요.' : '카드·배달앱 수수료와 부가세는 설정 › 수수료·부가세에 적으면 빼고 계산해요.') +
+    ' 입력한 값으로 계산한 참고용 숫자예요.';
+}
+var REF_NOTE = '입력한 값으로 계산한 참고용 숫자예요. 세금 신고나 회계에 쓸 때는 세무 전문가와 꼭 확인해 주세요.';
 function findMenu(st, id) { return st.menus.filter(function (m) { return m.id === id; })[0] || null; }
 function findIng(st, id) { return st.ingredients.filter(function (i) { return i.id === id; })[0] || null; }
 function menusUsing(st, ingId) { return st.menus.filter(function (m) { return (m.items || []).some(function (it) { return it.ingId === ingId; }); }); }
@@ -1757,6 +1835,8 @@ function parseHash() {
   var parts = path.split('/').filter(Boolean).map(function (p) { try { return decodeURIComponent(p); } catch (e) { return p; } });
   if (!parts.length) return { name: 'root' };
   if (parts[0] === 'welcome') return { name: 'welcome' };
+  if (parts[0] === 'privacy') return { name: 'privacy' };
+  if (parts[0] === 'terms') return { name: 'terms' };
   if (parts[0] === 'demo' || parts[0] === 'my') {
     var c = parts[0], p = parts.slice(1);
     if (!p.length || p[0] === 'home') return { ctx: c, name: 'home' };
@@ -1801,6 +1881,8 @@ function onRoute() {
   if (r.name === 'root') { go(rootTarget(), { replace: true }); return; }
   var prev = App.route || {};
   App.route = r;
+  if ((r.name === 'privacy' || r.name === 'terms') && prev.name && prev.name !== 'privacy' && prev.name !== 'terms') App.ui.legalBack = App.lastHash || '';
+  App.lastHash = location.hash;
   if (r.ctx) {
     store.set(LS.lastCtx, r.ctx);
     if (r.ctx === 'demo') ensureDemo();
@@ -2144,6 +2226,7 @@ Screens.login = {
       status +
       (Backend.configured ? '<button type="button" class="btn btn-kakao" data-act="kakao-login"' + (canLogin ? '' : ' disabled') + '>' + ICON.kakao + ' 카카오로 시작하기</button>' : '') +
       '<button type="button" class="btn btn-ghost" data-act="start-demo">예시 가게 둘러보기</button>' +
+      '<p class="tiny" id="login-legal">시작하면 <a href="#/terms">이용약관</a>과 <a href="#/privacy">개인정보처리방침</a>에 동의하는 것으로 봐요. 계산 결과는 참고용이에요.</p>' +
       '</main>';
   },
   mount: function () {
@@ -2151,6 +2234,63 @@ Screens.login = {
       App.providerStatus = 'checking';
       Backend.providerStatus().then(function (s) { App.providerStatus = s; if (App.route.ctx === 'my' && !Account.uid) render(); });
     }
+  }
+};
+/* ---------- 개인정보처리방침·이용약관 ---------- */
+var LEGAL_DATE = '2026년 12월 8일';
+function legalBack() { var b = App.ui.legalBack; return b && b !== location.hash ? b : '#/welcome'; }
+function legalPage(title, sections, other) {
+  App.title = title;
+  return topbar({ title: title, back: legalBack(), home: false }) +
+    '<main id="main" class="stack legal" tabindex="-1"><h1>' + esc(title) + '</h1>' +
+    sections.map(function (x) { return '<section class="card stack-sm"><h2>' + esc(x[0]) + '</h2>' + x[1] + '</section>'; }).join('') +
+    '<p class="tiny">시행일: ' + LEGAL_DATE + ' · ' + other + '</p></main>';
+}
+function privacyContact() {
+  var v = String(CONFIG.PRIVACY_CONTACT || '').trim();
+  return v ? esc(v) : '[연락처를 적어 주세요]';
+}
+Screens.privacy = {
+  render: function () {
+    var ul = function (items) { return '<ul style="margin:0;padding-left:20px">' + items.map(function (t) { return '<li>' + t + '</li>'; }).join('') + '</ul>'; };
+    return legalPage('개인정보처리방침', [
+      ['1. 누가 처리하나요', '<p>‘우리 가게 원가 계산기’(이하 ‘서비스’)는 연성대학교 경영학과·유통물류과 팀 Last Dance가 운영해요. 서비스는 가게 원가를 계산하는 데 필요한 정보만 처리해요.</p>'],
+      ['2. 어떤 정보를 받나요', ul([
+        '<b>카카오 로그인</b>: 카카오 회원번호, 닉네임(필수) · 프로필 사진, 카카오계정 이메일(선택, 동의한 경우만)',
+        '<b>직접 입력한 가게 정보</b>: 가게 이름, 메뉴·판매가·분류, 재료·구매 가격·구매처 기록, 판매량, 고정비, 수수료 설정, 데이터 제공 동의 여부',
+        '<b>직원 초대</b>: 함께 쓰는 사람의 닉네임과 권한(고치기·보기만)',
+        '<b>자동으로 남는 정보</b>: 로그인·접속 기록(접속 시각, IP 주소, 브라우저 정보)'
+      ]) + '<p class="tiny">예시 가게에서 바꾼 값은 그 기기에만 저장되고 서버로 보내지 않아요.</p>'],
+      ['3. 왜 쓰나요', ul(['로그인과 여러 기기에서 같은 가게 불러오기', '원가·원가율·손익분기점 계산과 저장', '직원과 가게 함께 쓰기', '동의한 경우에만: 메뉴 원가율을 다른 가게 평균(가게 3곳 이상일 때) 계산에 보태기'])],
+      ['4. 얼마나 보관하나요', '<p>탈퇴하면 계정과 내가 주인인 가게 자료를 바로 지워요. 접속 기록은 아래 서비스 제공 업체의 보관 기간이 지나면 지워져요.</p>'],
+      ['5. 다른 곳에 주나요', '<p>다른 회사나 사람에게 팔거나 넘기지 않아요. 데이터 제공에 동의한 경우에도 다른 사장님께는 분류별 <b>가게 수와 평균 원가율</b>만 보이고, 가게 이름·레시피·구매가는 보이지 않아요.</p>'],
+      ['6. 처리를 맡기는 곳 (위탁·국외 이전)', ul([
+        '<b>Supabase</b>(미국 Supabase Inc.): 로그인과 데이터 저장. 데이터는 서울 지역 서버에 저장돼요.',
+        '<b>카카오</b>(주식회사 카카오): 카카오 로그인 인증',
+        '<b>GitHub Pages</b>(미국 GitHub Inc.), <b>jsDelivr</b>: 화면 파일 전달. 접속할 때 IP 주소 등 접속 정보가 처리될 수 있어요.'
+      ])],
+      ['7. 내 정보에 대한 권리', ul([
+        '앱 화면에서 언제든 보고 고칠 수 있어요. 홈 › 내보내기·공유에서 엑셀로 내려받을 수 있어요.',
+        '설정 › 데이터 제공 동의에서 언제든 끌 수 있어요.',
+        '설정 › 계정 › <b>회원 탈퇴</b>로 계정과 가게 자료를 바로 지울 수 있어요.',
+        '카카오와의 연결은 카카오톡 › 설정 › 카카오계정 › 연결된 서비스 관리에서 끊을 수 있어요.'
+      ])],
+      ['8. 안전하게 지키는 방법', ul(['모든 통신은 암호화(HTTPS)해요.', '가게 자료는 주인과 초대받은 직원만 읽도록 데이터베이스 접근 정책(RLS)으로 막아요.', '관리용 비밀 키는 앱에 넣지 않아요.'])],
+      ['9. 기기 저장 공간', '<p>로그인 상태, 화면 설정, 저장하지 못한 변경 내용을 잠시 보관하려고 브라우저 저장 공간(localStorage)을 써요. 광고나 방문 분석용 추적 도구는 쓰지 않아요.</p>'],
+      ['10. 문의', '<p>개인정보 보호책임자: 팀 Last Dance<br>연락처: <b id="privacy-contact">' + privacyContact() + '</b></p><p class="tiny">개인정보 침해 신고·상담: 개인정보침해신고센터(국번 없이 118), 개인정보분쟁조정위원회(1833-6972)</p>']
+    ], '<a href="#/terms">이용약관 보기</a>');
+  }
+};
+Screens.terms = {
+  render: function () {
+    return legalPage('이용약관', [
+      ['1. 서비스', '<p>‘우리 가게 원가 계산기’는 메뉴 원가·원가율·손익분기점을 계산하고 기록하는 무료 도구예요. 연성대학교 팀 Last Dance의 공모전 출품작으로 운영해요.</p>'],
+      ['2. 계산 결과는 참고용이에요', '<p>모든 숫자는 이용자가 입력한 값으로 계산한 참고용이에요. 세금 신고, 회계, 대출·투자 판단에 그대로 쓰지 말고 세무·회계 전문가와 확인해 주세요. 다른 가게 평균은 동의한 가게와 팀 조사 자료로 낸 값이라 실제 시장과 다를 수 있어요.</p>'],
+      ['3. 이용자의 책임', '<ul style="margin:0;padding-left:20px"><li>입력한 값이 맞는지는 이용자가 확인해 주세요.</li><li>다른 사람의 카카오 계정으로 로그인하거나, 서비스를 방해하거나, 남의 가게 자료를 얻으려 해서는 안 돼요.</li><li>직원을 초대하면 초대한 사람이 직원의 접근 권한을 관리해요.</li></ul>'],
+      ['4. 서비스 변경·중단', '<p>무료 서비스라서 미리 알리고 기능을 바꾸거나 운영을 멈출 수 있어요. 중요한 자료는 내보내기·공유에서 엑셀로 내려받아 두세요.</p>'],
+      ['5. 탈퇴', '<p>설정 › 계정 › 회원 탈퇴에서 언제든 탈퇴할 수 있고, 계정과 내가 주인인 가게 자료는 바로 지워져요.</p>'],
+      ['6. 약관 바꾸기', '<p>약관을 바꾸면 이 화면에 시행일과 함께 알려요.</p>']
+    ], '<a href="#/privacy">개인정보처리방침 보기</a>');
   }
 };
 Screens.loading = { render: function () { App.title = '불러오는 중'; return topbar({ title: '내 가게', home: false }) + loadingHtml('내 가게를 불러오는 중이에요…'); } };
@@ -2247,22 +2387,24 @@ function saveStoreSetup(form) {
 }
 /** 홈에서 먼저 볼 메뉴: 팔수록 손해 → 목표 원가율보다 높음(차이 큰 순) → 계산이 덜 됨 */
 function menuAlerts(rows) {
-  var loss = [], over = [], todo = [];
+  var loss = [], odd = [], over = [], todo = [];
   rows.forEach(function (x) {
     if (!x.c.complete) { todo.push({ m: x.m, kind: 'todo', text: '계산이 덜 됐어요 · ' + (x.c.issues[0] || '정보가 모자라요') }); return; }
-    if (x.c.margin < 0) { loss.push({ m: x.m, kind: 'loss', diff: -x.c.margin, text: '한 그릇 팔 때마다 ' + won(-x.c.margin) + ' 손해예요' }); return; }
+    var si = C.sanityIssues(x.c);
+    if (x.c.margin < 0 && !si.length) { loss.push({ m: x.m, kind: 'loss', diff: -x.c.margin, text: '한 그릇 팔 때마다 ' + won(-x.c.margin) + ' 손해예요' }); return; }
+    if (si.length) { odd.push({ m: x.m, kind: 'odd', text: si[0].text }); return; }
     var t = targetOf(x.m), cmp = C.compareRate(x.c.rate, t);
     if (cmp && cmp.dir === 'higher') over.push({ m: x.m, kind: 'over', diff: cmp.diff, text: '원가율 ' + pct(x.c.rate) + ' · 목표 ' + pct(t) + '보다 ' + C.fmtPt(cmp.diff) + ' 높아요' });
   });
   loss.sort(function (a, b) { return b.diff - a.diff; });
   over.sort(function (a, b) { return b.diff - a.diff; });
-  return loss.concat(over, todo);
+  return loss.concat(odd, over, todo);
 }
 function homeAlertsHtml(alerts, doneCount, c) {
   if (!alerts.length) {
     return doneCount ? '<p class="notice notice-good small" id="home-alerts">모든 메뉴가 목표 원가율 안에 있어요.</p>' : '';
   }
-  var max = 4, badge = { loss: '<span class="badge badge-higher">손해</span>', over: '<span class="badge badge-higher"><span aria-hidden="true">▲</span> 목표 초과</span>', todo: '<span class="badge badge-neutral">입력 필요</span>' };
+  var max = 4, badge = { loss: '<span class="badge badge-higher">손해</span>', over: '<span class="badge badge-higher"><span aria-hidden="true">▲</span> 목표 초과</span>', todo: '<span class="badge badge-neutral">입력 필요</span>', odd: '<span class="badge badge-same">입력 확인</span>' };
   return '<section class="card card-tight stack-sm" id="home-alerts" aria-labelledby="alerts-h"><h2 id="alerts-h" style="padding:4px 4px 0">확인할 메뉴 ' + alerts.length + '개</h2><ul class="list">' +
     alerts.slice(0, max).map(function (a) {
       return '<li><a class="list-item pressable" style="padding:12px 4px" href="' + href(c, 'menu/' + encodeURIComponent(a.m.id)) + '"><span class="li-main"><span class="li-title">' + esc(a.m.name || '(이름 없음)') + '</span> ' + badge[a.kind] +
@@ -2515,7 +2657,7 @@ Screens.menu = {
       (k.common > 0 ? '<div class="tile-note" id="v-common-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
       '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value" id="v-rate">' + pct(k.rate) + '</div></div>' +
       '<div class="tile"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (negMargin ? ' neg' : '') + '" id="v-margin">' + won(k.margin) + '</div><div class="tile-note">여기서 월세와 인건비 등을 더 지출해요</div></div>' +
-      '</section>' +
+      '</section>' + netHtml(k, st, c) + sanityHtml(k, m, c) +
       '<p class="hero-sentence" id="rate-sentence">' + esc(rateSentence(k.rate)) + '</p>' +
       suggestHtml(m, k) +
       (k.complete ? '' : '<p class="notice notice-warn small" id="menu-issues"><strong>아직 계산이 덜 됐어요:</strong> ' + esc(k.issues.join(' · ')) +
@@ -2524,10 +2666,12 @@ Screens.menu = {
       '<section class="card stack-sm" aria-labelledby="cmp-h"><h2 id="cmp-h">원가율 비교</h2>' +
       '<button type="button" class="switch-row" role="switch" id="peer-switch" aria-checked="' + (st.prefs.showPeer ? 'true' : 'false') + '" data-act="toggle-peer">' +
       '<span class="sw-label">다른 가게 평균과 비교하기</span><span class="row"><span class="switch-state" aria-hidden="true">' + (st.prefs.showPeer ? '켬' : '끔') + '</span><span class="switch" aria-hidden="true"></span></span></button>' +
-      '<div id="cmp-body" class="stack-sm" aria-live="polite">' + compareBodyHtml(m, k, st) + '</div></section>' +
+      '<div id="cmp-body" class="stack-sm" aria-live="polite">' + compareBodyHtml(m, k, st) + '</div>' +
+      '<p class="tiny">다른 가게 평균은 동의한 가게와 팀이 조사한 자료로 낸 참고 값이에요. 가게마다 재료·양·지역이 달라요.</p></section>' +
       '<section class="card stack-sm" aria-labelledby="donut-h"><h2 id="donut-h">판매가 나눠 보기</h2><div class="donut-wrap">' + donutSvg(k.rate, k.cost, k.margin) +
       '<ul class="legend"><li><span class="sw" style="background:var(--series-cost)"></span><span>재료비<b>' + won(k.cost) + '</b><span class="tiny">판매가의 ' + pct(k.rate) + '</span></span></li>' +
       '<li><span class="sw" style="background:var(--series-margin)"></span><span>재료비를 빼고 남는 금액<b' + (negMargin ? ' style="color:var(--bad-text)"' : '') + '>' + won(k.margin) + '</b><span class="tiny">' + (k.rate === null ? '' : negMargin ? '판매가보다 재료비가 커서 손해예요' : '판매가의 ' + pct(100 - k.rate)) + '</span></span></li></ul></div></section>' +
+      '<p class="tiny" id="ref-note">' + esc(REF_NOTE) + '</p>' +
       '<section class="card" aria-labelledby="ing-h"><div class="row between"><h2 id="ing-h">재료별 금액</h2><span class="tiny">비싼 순</span></div>' +
       (isDemoRos ? '<p class="tiny" id="demo-ros-note">시연용 예시예요. 팀 기획안에서 공개 시세로 추정한 원가율(약 56%)을 재료별 금액으로 나눠 구성했어요.</p>' : '') +
       (k.quick ? commonLinesHtml(k, c) + '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.ingCost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
@@ -2791,12 +2935,33 @@ function draftCommonHtml(d, st, c) {
       '<span>' + esc(x.label || '(이름 없음)') + '</span></label><span class="li-value">' + won(C.num(x.amount)) + '</span></li>';
   }).join('') + '</ul></fieldset>';
 }
+/** 메뉴 상세: 수수료·부가세까지 뺀 한 그릇 남는 금액 (설정했을 때만) */
+function netHtml(k, st, c) {
+  if (!feesOn(st) || !k.complete) return '';
+  var d = dedOf(k, st), net = k.margin - d.total, parts = [];
+  if (d.vat > 0) parts.push('부가세 ' + won(d.vat));
+  if (d.fee > 0) parts.push('수수료 ' + won(d.fee) + ' (평균 ' + C.fmtNumber(d.feeRate, 2) + '%)');
+  return '<p class="card-sub small" id="v-net">수수료·부가세까지 빼면 ' +
+    (net < 0 ? '한 그릇 팔 때마다 <b style="color:var(--bad-text)">' + won(-net) + ' 손해</b>예요' : '한 그릇에 <b>' + won(net) + '</b> 남아요') +
+    ' · ' + esc(parts.join(' · ')) + ' <a href="' + href(c, 'settings') + '#fees-h">설정 바꾸기</a></p>';
+}
+/** 입력 실수 같아 보이는 점 (단위 1000배 차이, 말이 안 되는 원가율) */
+function sanityListHtml(list) {
+  return '<ul style="margin:4px 0 0;padding-left:20px">' + list.map(function (x) { return '<li>' + esc(x.text) + '</li>'; }).join('') + '</ul>';
+}
+function sanityHtml(k, m, c) {
+  var list = C.sanityIssues(k);
+  if (!list.length) return '';
+  return '<div class="notice notice-warn small stack-sm" id="sanity-warn"><p><strong>입력한 값을 한 번 확인해 주세요</strong></p>' + sanityListHtml(list) +
+    '<p><a href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">메뉴 고치기</a> · 맞게 적었다면 그대로 두셔도 돼요.</p></div>';
+}
 function draftSummaryHtml(d, st) {
   var k = C.menuCost(draftAsMenu(d), ingMapOf(st), draftCommon(d, st));
   return '<div class="tiles"><div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value">' + won(k.cost) + '</div>' +
     (k.common > 0 ? '<div class="tile-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
     '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value">' + pct(k.rate) + '</div></div>' +
-    '<div class="tile tile-wide"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (k.margin < 0 ? ' neg' : '') + '">' + won(k.margin) + '</div><div class="tile-note">' + esc(rateSentence(k.rate)) + '</div></div></div>';
+    '<div class="tile tile-wide"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (k.margin < 0 ? ' neg' : '') + '">' + won(k.margin) + '</div><div class="tile-note">' + esc(rateSentence(k.rate)) + '</div></div></div>' +
+    (function () { var list = C.sanityIssues(k); return list.length ? '<div class="notice notice-warn small" id="draft-sanity"><strong>확인해 주세요</strong>' + sanityListHtml(list) + '</div>' : ''; })();
 }
 Screens.menuEdit = {
   render: function (r) {
@@ -2855,7 +3020,7 @@ function setMenuCommon(s, menuId, selIds) {
     cc[listKey] = arr;
   });
 }
-function saveMenu(form) {
+function saveMenu(form, opts) {
   var st = S(), d = currentDraft(), r = App.route, errors = {};
   if (!d) return;
   var name = String(d.name || '').trim();
@@ -2870,6 +3035,19 @@ function saveMenu(form) {
   if (quick) { if (!C.isPos(d.quickCost)) errors.quickCost = '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요'; }
   else if (!d.items.length) errors.items = '재료를 1개 이상 넣어 주세요';
   if (!showErrors(form, errors)) { toast('빨간 글씨로 표시한 칸을 확인해 주세요.', { type: 'error' }); return; }
+  if (!(opts && opts.checked)) {
+    var sk = C.menuCost(draftAsMenu(Object.assign({}, d, { name: name })), ingMapOf(st), draftCommon(d, st));
+    var odd = C.sanityIssues(sk);
+    if (odd.length) {
+      confirmSheet({
+        title: '입력한 값이 맞나요?',
+        bodyHtml: '<div class="notice notice-warn small">' + sanityListHtml(odd) + '</div><p class="muted">단위(kg·g, L·mL)를 잘못 고르면 금액이 1000배 차이 나요. 맞게 적었다면 그대로 저장하세요.</p>',
+        yes: '이대로 저장', no: '다시 확인',
+        onYes: function () { saveMenu(document.getElementById('menu-form') || form, { checked: true }); }
+      });
+      return;
+    }
+  }
   var id = d.id || newId('m');
   commit(function (s) {
     var now = nowIso();
@@ -3149,6 +3327,7 @@ function ingRowHtml(st, i, c) {
     : '<div class="li-sub">산 양 ' + esc(packText(i)) + ' · ' + won(i.price) + '</div>';
   return '<li class="list-item" style="align-items:flex-start" data-ing="' + esc(i.id) + '"><div class="li-main"><div class="li-title">' + esc(i.name) + ' ' + ingBadge(i) + (t ? ' ' + trendBadge(t) : '') + '</div>' + sub +
     '<div class="li-sub">' + esc(comparePriceText(i)) + '</div>' +
+    (C.ingSanity(i) ? '<div class="field-error ing-odd">' + esc(C.ingSanity(i).text) + '</div>' : '') +
     (inMade.length ? '<div class="tiny">넣은 직접 만든 재료: ' + esc(inMade.map(function (x) { return x.name; }).join(', ')) + '</div>' : '') +
     '<div class="tiny">' + (used.length ? '쓰는 메뉴: ' + esc(used.map(function (m) { return m.name; }).join(', ')) : '쓰는 메뉴 없음') + '</div></div>' +
     '<div class="row" style="gap:0"><button type="button" class="icon-btn" data-act="edit-ing" data-id="' + esc(i.id) + '" aria-label="' + esc(i.name + ' 수정') + '">' + ICON.edit + '</button>' +
@@ -3542,10 +3721,27 @@ function openIngSheet(ingId) {
       if (!ing) mountIngAutocomplete(form);
     });
 }
+/** 재료 단가가 말이 안 되면 창 안에 알리고, 같은 값으로 한 번 더 누르면 저장 */
+function ingSanityStop(form, data) {
+  var odd = C.ingSanity(data), box = $('#if-sanity', form);
+  var sig = JSON.stringify([data.packSize, data.packUnit, data.packCount, data.price]);
+  if (!odd || form.dataset.sanityOk === sig) { if (box) box.remove(); return false; }
+  form.dataset.sanityOk = sig;
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'if-sanity'; box.className = 'notice notice-warn small'; box.setAttribute('role', 'alert'); box.tabIndex = -1;
+    var anchor = $('.sheet-actions', form) || $('button[type="submit"]', form);
+    if (anchor) anchor.parentNode.insertBefore(box, anchor); else form.appendChild(box);
+  }
+  box.innerHTML = '<strong>값을 확인해 주세요.</strong> ' + esc(odd.text) + ' 맞다면 저장을 한 번 더 눌러 주세요.';
+  box.focus();
+  return true;
+}
 function saveIngredient(form) {
   var st = S(), id = form.dataset.id || null, v = readIngForm(form);
   var errors = validateIng(v, st, id);
   if (!showErrors(form, errors)) return;
+  if (ingSanityStop(form, ingFromForm(v))) return;
   var undo = makeUndo();
   var used = id ? menusUsingDeep(st, id) : [];
   commit(function (s) {
@@ -3649,12 +3845,12 @@ var EARN_GROUPS = [
   { id: 'check', title: '점검이 필요해요', badge: 'badge-higher', tip: '덜 팔리고 남는 것도 적어요. 판매가·재료를 다시 보거나 메뉴 정리를 생각해 보세요.' }
 ];
 function earnersHtml(st, done, c) {
-  var rows = done.map(function (x) { return { menu: x.m, margin: x.k.margin, monthly: C.monthlySales(x.m, st.operatingDays) }; });
+  var rows = done.map(function (x) { return { menu: x.m, margin: netOf(x.k, st), monthly: C.monthlySales(x.m, st.operatingDays) }; });
   var withSales = rows.filter(function (r) { return r.monthly !== null; });
   var noSales = rows.filter(function (r) { return r.monthly === null; });
   var q = C.menuQuadrants(withSales);
   var head = '<section class="card stack-sm" aria-labelledby="ch-earn" id="earners"><h2 id="ch-earn">한 달에 벌어 주는 돈</h2>' +
-    '<p class="tiny">한 그릇 남는 금액 × 한 달 판매량 · 고정비를 빼기 전 금액이에요</p>';
+    '<p class="tiny">한 그릇 남는 금액' + (feesOn(st) ? '(수수료·부가세 뺀 뒤)' : '') + ' × 한 달 판매량 · 고정비를 빼기 전 금액이에요</p>';
   var missing = noSales.length ? '<p class="small">판매량을 안 적은 메뉴: ' + noSales.map(function (r) {
     return '<button type="button" class="link-btn" data-act="goto-sales" data-id="' + esc(r.menu.id) + '">' + esc(r.menu.name) + '</button>';
   }).join(', ') + '</p>' : '';
@@ -3868,7 +4064,7 @@ function computeBep(st) {
     var mix = (st.bep.mix || []).filter(function (x) { return findMenu(st, x.menuId); });
     var entries = mix.map(function (x) {
       var m = findMenu(st, x.menuId), k = costOf(m, st);
-      return { menu: m, k: k, ratio: C.num(x.ratio) > 0 ? C.num(x.ratio) : 0, margin: k.complete ? k.margin : NaN };
+      return { menu: m, k: k, ratio: C.num(x.ratio) > 0 ? C.num(x.ratio) : 0, margin: k.complete ? netOf(k, st) : NaN };
     });
     var sum = entries.reduce(function (s, e) { return s + e.ratio; }, 0);
     out.entries = entries;
@@ -3882,9 +4078,9 @@ function computeBep(st) {
   } else {
     var m = findMenu(st, st.bep.menuId) || st.menus.filter(function (x) { return costOf(x, st).complete; })[0] || st.menus[0];
     var k = costOf(m, st);
-    out.menu = m; out.k = k;
+    out.menu = m; out.k = k; out.ded = dedOf(k, st);
     if (!k.complete) { out.reason = 'incomplete'; out.bad = [m]; return out; }
-    out.margin = k.margin;
+    out.margin = netOf(k, st);
   }
   if (!(fixedTotal > 0)) { out.reason = 'nofixed'; return out; }
   var be = C.breakEven(fixedTotal, out.margin, st.operatingDays);
@@ -3893,7 +4089,7 @@ function computeBep(st) {
   return out;
 }
 function bepResultHtml(st) {
-  var b = computeBep(st), c = ctx();
+  var b = computeBep(st), c = ctx(), fon = feesOn(st);
   if (App.ui.daysInvalid) return '<p class="muted">월 영업일수를 1~31일 사이로 적으면 계산해요.</p>';
   if (b.reason === 'nomenu') return '<p class="muted">먼저 메뉴를 등록해 주세요.</p><a class="btn btn-primary" href="' + href(c, 'menu/new') + '">내 메뉴 추가</a>';
   if (b.reason === 'nomix') return '<p class="muted">계산할 메뉴를 고르고 판매 비율을 적어 주세요.</p>';
@@ -3905,7 +4101,10 @@ function bepResultHtml(st) {
   if (b.reason === 'nofixed') return '<p class="muted">한 달 고정비를 입력하면 하루에 몇 그릇 팔아야 하는지 계산해요.</p>';
   if (b.reason === 'margin') {
     var why;
-    if (b.mode === 'single') {
+    if (b.mode === 'single' && fon && b.k.margin > 0) {
+      why = esc(b.menu.name) + ' 한 그릇을 팔면 재료비를 빼고 ' + won(b.k.margin) + '이 남지만, 수수료·부가세 ' + won(b.ded.total) + '를 빼면 ' +
+        (b.margin < 0 ? won(-b.margin) + ' 손해예요' : '남는 돈이 0원이에요') + '. 그래서 아무리 많이 팔아도 월세·인건비 같은 고정비를 채울 수 없어요.';
+    } else if (b.mode === 'single') {
       why = b.margin < 0
         ? esc(b.menu.name) + ' 한 그릇을 팔면 재료비(' + won(b.k.cost) + ')가 판매가(' + won(b.k.price) + ')보다 ' + won(-b.margin) + ' 더 들어요. 팔수록 손해가 쌓여서 아무리 많이 팔아도 월세·인건비 같은 고정비를 채울 수 없어요.'
         : esc(b.menu.name) + ' 한 그릇을 팔아도 재료비를 빼면 남는 돈이 0원이에요. 그래서 아무리 많이 팔아도 고정비를 채울 수 없어요.';
@@ -3917,23 +4116,23 @@ function bepResultHtml(st) {
   if (!b.ok) return '<p class="muted">입력 값을 확인해 주세요.</p>';
   var marginNote = b.mode === 'multi'
     ? b.entries.map(function (e, i) { return e.ratio > 0 ? esc(e.menu.name) + ' ' + pct(b.shares[i] * 100) + '(' + won(e.margin) + ')' : ''; }).filter(Boolean).join(' · ')
-    : esc(b.menu.name) + ': 판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost);
+    : esc(b.menu.name) + ': 판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + (fon ? ' − 수수료·부가세 ' + won(b.ded.total) : '');
   return '<p><span class="badge badge-info">입력한 재료비와 고정비 기준</span></p>' +
     '<p class="hero-sentence" id="bep-sentence">하루 ' + C.fmtNumber(b.daily, 0) + '그릇은 팔아야 본전이에요</p>' +
     '<div class="tiles"><div class="tile"><div class="tile-label">하루 필요 판매량</div><div class="tile-value" id="bep-daily">' + C.fmtNumber(b.daily, 0) + '<span class="tile-unit">그릇</span></div></div>' +
     '<div class="tile"><div class="tile-label">한 달 필요 판매량</div><div class="tile-value" id="bep-monthly">' + C.fmtNumber(b.monthly, 0) + '<span class="tile-unit">그릇</span></div></div>' +
-    '<div class="tile tile-wide"><div class="tile-label">' + (b.mode === 'multi' ? '한 그릇당 평균 남는 금액' : '한 그릇당 남는 금액') + '</div><div class="tile-value" id="bep-margin-value">' + won(b.margin) + '</div><div class="tile-note">' + marginNote + '</div></div></div>' +
+    '<div class="tile tile-wide"><div class="tile-label">' + (b.mode === 'multi' ? '한 그릇당 평균 남는 금액' : '한 그릇당 남는 금액') + (fon ? ' (수수료·부가세 뺀 뒤)' : '') + '</div><div class="tile-value" id="bep-margin-value">' + won(b.margin) + '</div><div class="tile-note">' + marginNote + '</div></div></div>' +
     '<details class="card-sub"><summary>어떻게 계산했나요?</summary><div class="stack-sm small" style="margin-top:8px">' +
     '<p>하루: 고정비 ' + won(b.fixedTotal) + ' ÷ 한 그릇당 남는 금액 ' + C.fmtNumber(b.margin, 2) + '원 ÷ 영업일 ' + b.days + '일 = ' + C.fmtNumber(b.dailyExact, 2) + '그릇 → 모자라지 않게 한 그릇 올려서 <b>' + C.fmtNumber(b.daily, 0) + '그릇</b></p>' +
     '<p>한 달: 하루 ' + C.fmtNumber(b.daily, 0) + '그릇 × 영업일 ' + b.days + '일 = <b>' + C.fmtNumber(b.monthly, 0) + '그릇</b></p>' +
     '<p class="tiny">그릇은 나눠 팔 수 없어서 하루 판매량은 항상 올림해요.</p></div></details>' +
-    '<p class="tiny">카드 수수료·포장재·세금처럼 입력하지 않은 비용은 빠져 있어요.</p>';
+    '<p class="tiny" id="bep-fee-note">' + esc(feesNoteText(st)) + '</p>';
 }
 /* ---------- 한 달 예상 이익 ---------- */
 function computeProfit(st) {
   var rows = st.menus.map(function (m) {
     var k = costOf(m, st);
-    return { menu: m, price: k.price, cost: k.cost, complete: k.complete, monthly: C.monthlySales(m, st.operatingDays) };
+    return { menu: m, price: k.price, cost: k.cost, deduct: k.complete ? dedOf(k, st).total : 0, complete: k.complete, monthly: C.monthlySales(m, st.operatingDays) };
   });
   return C.monthlyProfit(rows, computeBep(st).fixedTotal);
 }
@@ -3966,21 +4165,22 @@ function profitHtml(st) {
   if (!p.ok) {
     return '<p class="muted">메뉴별 한 달 판매량을 적으면 한 달에 얼마 남는지 계산해요.</p>' + (notes ? '<div class="notice stack-sm">' + notes + '</div>' : '');
   }
-  var gain = p.profit >= 0;
+  var gain = p.profit >= 0, fon = feesOn(st);
   var lines = p.included.map(function (r) {
-    return '<li>' + esc(r.menu.name) + ': (' + won(r.price) + ' − ' + won(r.cost) + ') × ' + C.fmtNumber(r.monthly, 1) + '그릇 = ' + won((r.price - r.cost) * r.monthly) + '</li>';
+    return '<li>' + esc(r.menu.name) + ': (' + won(r.price) + ' − ' + won(r.cost) + (fon ? ' − ' + won(r.deduct) : '') + ') × ' + C.fmtNumber(r.monthly, 1) + '그릇 = ' + won((r.price - r.cost - (fon ? r.deduct : 0)) * r.monthly) + '</li>';
   }).join('');
   return '<p class="hero-sentence" id="profit-sentence">' + (gain ? '한 달에 ' + roughWon(p.profit) + ' 남아요' : '한 달에 ' + roughWon(-p.profit) + ' 모자라요') + '</p>' +
     '<div class="tiles">' +
     moneyTile('예상 매출', 'pf-revenue', p.revenue, '판매 ' + C.fmtNumber(p.bowls, 1) + '그릇') +
     moneyTile('재료비', 'pf-material', p.material) +
+    (fon ? moneyTile('수수료·부가세', 'pf-deduct', p.deduct) : '') +
     moneyTile('고정비', 'pf-fixed', p.fixedTotal) +
     moneyTile('예상 이익', 'pf-profit', p.profit, null, !gain) + '</div>' +
     (notes ? '<div class="notice notice-warn stack-sm">' + notes + '</div>' : '') +
     '<details class="card-sub"><summary>어떻게 계산했나요?</summary><div class="stack-sm small" style="margin-top:8px">' +
     '<ul class="stack-sm" style="margin:0;padding-left:18px">' + lines + '</ul>' +
-    '<p>재료비를 빼고 남는 금액 합계 ' + won(p.gross) + ' − 고정비 ' + won(p.fixedTotal) + ' = <b>' + (gain ? '' : '−') + won(Math.abs(p.profit)) + '</b></p></div></details>' +
-    '<p class="tiny">메뉴 화면에 적은 한 달 판매량 기준이에요. 카드 수수료·포장재·세금처럼 입력하지 않은 비용은 빠져 있어요.</p>';
+    '<p>' + (fon ? '재료비·수수료·부가세를' : '재료비를') + ' 빼고 남는 금액 합계 ' + won(p.gross) + ' − 고정비 ' + won(p.fixedTotal) + ' = <b>' + (gain ? '' : '−') + won(Math.abs(p.profit)) + '</b></p></div></details>' +
+    '<p class="tiny" id="profit-fee-note">메뉴 화면에 적은 한 달 판매량 기준이에요. ' + esc(feesNoteText(st)) + '</p>';
 }
 function fixedTotalHtml(st) {
   var b = computeBep(st);
@@ -3989,7 +4189,10 @@ function fixedTotalHtml(st) {
 function bepMarginHtml(st) {
   var b = computeBep(st);
   if (b.mode !== 'single' || !b.menu) return '';
-  return b.k.complete ? '한 그릇당 남는 금액 <b>' + won(b.k.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ')' : '이 메뉴는 아직 계산이 끝나지 않았어요.';
+  if (!b.k.complete) return '이 메뉴는 아직 계산이 끝나지 않았어요.';
+  return feesOn(st)
+    ? '한 그릇당 남는 금액 <b>' + won(b.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ' − 수수료·부가세 ' + won(b.ded.total) + ')'
+    : '한 그릇당 남는 금액 <b>' + won(b.k.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ')';
 }
 function refreshBep() {
   if (App.route.name !== 'bep') return;
@@ -4566,13 +4769,16 @@ Screens.settings = {
         '<section class="card stack-sm" aria-labelledby="acct-h"><h2 id="acct-h">계정</h2>' +
         '<p class="muted">카카오 계정으로 로그인했어요' + (nickname() ? ' (' + esc(nickname()) + ')' : '') + '.</p>' +
         '<p class="tiny">같은 카카오 계정으로 다른 휴대폰에서 로그인하면 이 가게를 그대로 불러와요.</p>' +
-        '<button type="button" class="btn btn-ghost" data-act="logout">로그아웃</button></section>';
+        '<button type="button" class="btn btn-ghost" data-act="logout">로그아웃</button>' +
+        '<button type="button" class="btn btn-ghost" data-act="withdraw" id="withdraw-btn" style="color:var(--bad-text)">회원 탈퇴</button></section>';
     }
     return topbar({ title: '설정', back: href(c, 'home') }) +
-      '<main id="main" class="stack" tabindex="-1"><h1>설정</h1>' + acct +
+      '<main id="main" class="stack" tabindex="-1"><h1>설정</h1>' + acct + feesSectionHtml(st) +
       '<section class="card stack-sm" aria-labelledby="theme-h"><h2 id="theme-h">화면 모드</h2>' + themeSeg + '</section>' +
       '<section class="card stack-sm" aria-labelledby="help-h"><h2 id="help-h">도움말</h2>' +
       '<button type="button" class="btn btn-ghost" data-act="replay-onb">처음 안내 다시 보기</button>' +
+      '<p class="small"><a href="#/terms" id="terms-link">이용약관</a> · <a href="#/privacy" id="privacy-link"><b>개인정보처리방침</b></a></p>' +
+      '<p class="tiny">' + esc(REF_NOTE) + '</p>' +
       '<p class="tiny">우리 가게 원가 계산기 · 연성대학교 경영학과·유통물류과 팀 Last Dance 공모전 출품작</p></section></main>';
   },
   mount: function (r) {
@@ -4580,6 +4786,68 @@ Screens.settings = {
     if (location.hash.indexOf('#team-h') >= 0 || App.ui.focusTeam) { App.ui.focusTeam = false; var h = $('#team-h'); if (h) { h.setAttribute('tabindex', '-1'); h.focus(); if (h.scrollIntoView) h.scrollIntoView({ block: 'start' }); } }
   }
 };
+
+/* ---------- 수수료·부가세 ---------- */
+function feeSummaryText(st) {
+  if (!feesOn(st)) return '아직 빼는 금액이 없어요. 적으면 남는 금액·손익분기점·한 달 예상 이익에서 빼고 계산해요.';
+  var d = C.salesDeduct(10000, st.fees), parts = [];
+  if (d.vat > 0) parts.push('부가세 ' + won(d.vat));
+  if (d.fee > 0) parts.push('수수료 ' + won(d.fee) + '(평균 ' + C.fmtNumber(d.feeRate, 2) + '%)');
+  return '판매가 10,000원이면 ' + parts.join(' · ') + ', 모두 ' + won(d.total) + '이 빠져요.';
+}
+function feesSectionHtml(st) {
+  var f = C.normFees(st.fees), dis = canEdit() ? '' : ' disabled';
+  var field = function (id, key, label, help, val) {
+    return '<label class="field"><span class="field-label">' + label + '</span><div class="input-wrap"><input class="input" id="' + id + '" data-input="fee-field" data-key="' + key + '" inputmode="decimal" value="' + (val ? esc(C.fmtNumber(val, 2)) : '') + '" placeholder="0" autocomplete="off"' + dis + '><span class="suffix">%</span></div>' +
+      '<span class="field-help">' + help + '</span></label>';
+  };
+  return '<section class="card stack-sm" aria-labelledby="fees-h" id="fees"><h2 id="fees-h">수수료·부가세</h2>' +
+    '<p class="tiny">원가율(재료비 ÷ 판매가)은 그대로 두고, 남는 금액·손익분기점·한 달 예상 이익에서 빼요.</p>' +
+    '<button type="button" class="switch-row" role="switch" id="vat-switch" aria-checked="' + f.vatIncluded + '" data-act="toggle-vat"' + dis + '>' +
+    '<span class="sw-label">판매가에 부가세(10%)가 들어 있어요</span><span class="row"><span class="switch-state" aria-hidden="true">' + (f.vatIncluded ? '켬' : '끔') + '</span><span class="switch" aria-hidden="true"></span></span></button>' +
+    '<p class="tiny">일반과세자는 판매가의 1/11이 부가세예요. 간이과세자는 업종·매출에 따라 달라서 끄고 두셔도 돼요.</p>' +
+    field('fee-card', 'cardRate', '카드 수수료', '매장 주문에 드는 카드 결제 수수료율이에요. 보통 0.5~2%예요.', f.cardRate) +
+    field('fee-dshare', 'deliveryShare', '배달 주문 비율', '전체 판매 중 배달앱으로 들어오는 주문의 비율이에요.', f.deliveryShare) +
+    field('fee-delivery', 'deliveryRate', '배달앱 수수료', '중개 수수료와 결제 수수료를 합친 비율이에요. 배달 주문에만 적용해요.', f.deliveryRate) +
+    '<p class="card-sub small" id="fee-summary" aria-live="polite">' + esc(feeSummaryText(st)) + '</p></section>';
+}
+/* ---------- 회원 탈퇴 ---------- */
+function openWithdrawSheet() {
+  var owned = (Account.stores || []).filter(function (x) { return x.role === 'owner'; });
+  Sheet.open('withdraw', sheetHead('회원 탈퇴', '되돌릴 수 없어요') +
+    '<form id="withdraw-form" data-submit="withdraw" novalidate class="stack-sm">' +
+    '<div class="notice notice-bad small stack-sm"><p><strong>탈퇴하면 바로 지워져요</strong></p><ul style="margin:0;padding-left:20px">' +
+    '<li>내가 주인인 가게 ' + owned.length + '개' + (owned.length ? '(' + esc(owned.map(function (x) { return x.id === (Account.store && Account.store.id) ? (S().storeName || x.name || '이름 없는 가게') : (x.name || '이름 없는 가게'); }).join(', ')) + ')' : '') + '의 메뉴·재료·가격 기록</li>' +
+    '<li>그 가게를 함께 쓰던 직원도 더 이상 볼 수 없어요</li><li>직원으로 들어간 가게에서는 빠져요(그 가게 자료는 남아요)</li><li>로그인 정보(카카오 회원번호·닉네임 등)</li></ul></div>' +
+    '<p class="small">필요하면 먼저 홈 › <b>내보내기·공유</b>에서 엑셀로 내려받아 두세요.</p>' +
+    '<label class="field"><span class="field-label">확인을 위해 ‘탈퇴’라고 적어 주세요</span><input class="input" id="withdraw-confirm" name="confirm" data-field="withdrawConfirm" autocomplete="off" placeholder="탈퇴">' + fieldError('e-withdrawConfirm') + '</label>' +
+    '<p class="tiny">카카오와의 연결은 카카오톡 › 설정 › 카카오계정 › 연결된 서비스 관리에서 끊을 수 있어요.</p>' +
+    '<div class="sheet-actions"><button type="submit" class="btn btn-danger">탈퇴하고 모두 지우기</button></div></form>');
+}
+function withdrawSubmit(form) {
+  if (!showErrors(form, String(form.confirm.value || '').trim() === '탈퇴' ? {} : { withdrawConfirm: '‘탈퇴’라고 적어 주세요' })) return;
+  var btn = $('button[type="submit"]', form); if (btn) btn.disabled = true;
+  var uid = Account.uid;
+  Backend.rpcData('delete_my_account').then(function () {
+    clearTimeout(Account.timer);
+    Account.dirty = false;
+    store.del(LS.acct(uid)); store.del(LS.storeSel(uid));
+    return Backend.signOut().catch(function () { /* 계정이 지워져 실패해도 기기에서는 로그아웃 */ });
+  }).then(function () {
+    Object.keys(window.localStorage || {}).forEach(function (key) { if (key.indexOf('lw-auth') === 0) store.del(key); });
+    clearAccountState();
+    Account.uid = null; Account.user = null;
+    store.set(LS.lastCtx, '');
+    return Sheet.close();
+  }).then(function () {
+    go('#/welcome', { replace: true });
+    toast('탈퇴했어요. 계정과 가게 자료를 모두 지웠어요.');
+  }, function (err) {
+    console.warn(err);
+    if (btn) btn.disabled = false;
+    showErrors(form, { withdrawConfirm: '탈퇴하지 못했어요. 인터넷 연결을 확인하고 다시 시도해 주세요' });
+  });
+}
 
 /* ---------- 여러 가게·직원 초대 ---------- */
 function fmtCode(code) { var c = String(code || ''); return c.length === 10 ? c.slice(0, 5) + '-' + c.slice(5) : c; }
@@ -4904,6 +5172,11 @@ var Actions = {
     });
   },
   'leave-store': function () { leaveStore(); },
+  'withdraw': function () { openWithdrawSheet(); },
+  'toggle-vat': function () {
+    commit(function (s) { s.fees = C.normFees(s.fees); s.fees.vatIncluded = !s.fees.vatIncluded; });
+    toast(S().fees.vatIncluded ? '판매가에서 부가세(1/11)를 빼고 계산해요.' : '부가세를 빼지 않고 계산해요.');
+  },
   'delete-store': function () { deleteStoreConfirm(); },
   'team-retry': function () { App.ui.team = null; ensureTeam(); },
   'reload': function () { location.reload(); },
@@ -5176,6 +5449,14 @@ var Inputs = {
   'op-field': function () { var pv = $('#op-preview'); if (pv) pv.innerHTML = optionPreviewHtml(S()); },
   'set-field': function () { var pv = $('#set-preview'); if (pv) pv.innerHTML = setPreviewHtml(S(), setDraftFromForm()); },
   'store-name': function (el) { commit(function (s) { s.storeName = el.value.slice(0, 40); }, { render: false }); },
+  'fee-field': function (el) {
+    var raw = el.value.trim(), n = raw === '' ? 0 : C.num(raw);
+    var ok = n >= 0 && n <= 100 && isFinite(n);
+    setInlineError(el, ok ? '' : '0~100 사이 숫자로 적어 주세요');
+    if (!ok) return;
+    commit(function (s) { s.fees = C.normFees(s.fees); s.fees[el.dataset.key] = n; }, { render: false });
+    var sm = $('#fee-summary'); if (sm) sm.textContent = feeSummaryText(S());
+  },
   'menu-search': function (el) { App.ui.menuQuery = el.value.slice(0, 40); refreshMenuList(); },
   'bulk-price': function (el) {
     var b = bulkState(ctx()), raw = el.value.trim(), n = C.num(raw);
@@ -5272,7 +5553,7 @@ var Changes = {
 var Submits = {
   'save-menu': saveMenu, 'line-confirm': submitLine, 'ing-save': saveIngredient, 'quote-save': saveQuote,
   'price-save': savePrice, 'target-save': saveTarget, 'store-setup': saveStoreSetup, 'common-save': saveCommon,
-  'option-save': saveOption, 'set-save': saveSet, 'join-store': joinStore, 'store-create': createStoreSubmit
+  'option-save': saveOption, 'set-save': saveSet, 'join-store': joinStore, 'store-create': createStoreSubmit, 'withdraw': withdrawSubmit
 };
 function confirmLeave(target) {
   confirmSheet({

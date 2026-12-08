@@ -12,6 +12,8 @@
 --   public.survey_records  : 팀이 실제로 조사한 비교 기록 (관리자만 입력)
 --   private.peer_menu_rates: 비교 집계용 내부 뷰 (API로 노출되지 않음)
 --   public.get_peer_average: 다른 가게 평균만 돌려주는 집계 전용 함수
+--   public.delete_my_account: 회원 탈퇴 (내 계정과 내가 주인인 가게 삭제)
+--   public.keep_alive      : 무료 플랜 일시 정지를 막는 아주 작은 함수 (GitHub Actions가 3일마다 호출)
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -699,6 +701,54 @@ begin
       execute 'grant execute on function ' || f || ' to authenticated';
     end if;
   end loop;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 7. 회원 탈퇴: 내가 주인인 가게(직원 연결·초대 코드 포함)와 직원 기록을 지우고 내 계정을 지움
+--    팀 조사 기록(survey_records)은 앱 계정과 별개라 남음
+-- ---------------------------------------------------------------------
+drop function if exists public.delete_my_account();
+create function public.delete_my_account()
+returns void
+language plpgsql
+volatile
+security definer
+set search_path = ''
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null then
+    raise exception '로그인이 필요해요' using errcode = '42501';
+  end if;
+  delete from public.stores s where s.owner_id = v_uid;
+  delete from public.store_members m where m.user_id = v_uid;
+  delete from auth.users u where u.id = v_uid;
+end;
+$$;
+
+-- ---------------------------------------------------------------------
+-- 8. 무료 플랜 일시 정지 막기: 아무 데이터도 읽거나 바꾸지 않고 1만 돌려줌
+-- ---------------------------------------------------------------------
+create or replace function public.keep_alive()
+returns integer
+language sql
+stable
+set search_path = ''
+as $$ select 1 $$;
+
+revoke all on function public.delete_my_account() from public;
+revoke all on function public.keep_alive() from public;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'anon') then
+    execute 'revoke all on function public.delete_my_account() from anon';
+    execute 'grant execute on function public.keep_alive() to anon';
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'authenticated') then
+    execute 'grant execute on function public.delete_my_account() to authenticated';
+    execute 'grant execute on function public.keep_alive() to authenticated';
+  end if;
 end $$;
 
 -- 끝. 확인: select * from public.get_peer_average('일식', '돈카츠류');  (SQL Editor에서는 '내 가게' 제외 없이 계산됨)

@@ -345,6 +345,20 @@ await asUser(null);
 check('anon: 가게 목록 함수 호출 불가', (await tryQuery('select * from public.my_stores()')).ok, false);
 check('anon: 초대 코드 사용 불가', (await tryQuery(`select * from public.accept_store_invite('AAAAAAAAAA', '')`)).ok, false);
 
+section('11. 회원 탈퇴 · 정지 막기 함수');
+await asUser(null);
+check('anon: keep_alive 호출 가능(1)', (await db.query('select public.keep_alive() as v')).rows[0].v, 1);
+check('anon: 탈퇴 함수 호출 불가', (await tryQuery('select public.delete_my_account()')).ok, false);
+await asUser(W.other);
+await db.query(`insert into public.stores (owner_id, store_name) values ($1, '탈퇴할 가게')`, [W.other]);
+check('탈퇴 전: 내 가게 1개 + 직원으로 들어간 가게 1개', (await db.query('select role from public.my_stores() order by role')).rows.map(r => r.role), ['owner', 'viewer']);
+await db.query('select public.delete_my_account()');
+await asAdmin();
+check('탈퇴: 계정 지워짐', (await db.query('select count(*)::int as n from auth.users where id = $1', [W.other])).rows[0].n, 0);
+check('탈퇴: 내가 주인인 가게 지워짐', (await db.query('select count(*)::int as n from public.stores where owner_id = $1', [W.other])).rows[0].n, 0);
+check('탈퇴: 직원 기록 지워짐', (await db.query('select count(*)::int as n from public.store_members where user_id = $1', [W.other])).rows[0].n, 0);
+check('탈퇴: 직원으로 있던 가게(B)는 그대로', (await db.query('select count(*)::int as n from public.stores where id = $1', [storeB])).rows[0].n, 1);
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 await db.close();
 process.exit(fail ? 1 : 0);

@@ -37,7 +37,9 @@ const RPCS = {
   store_invite_list: ['p_store'],
   cancel_store_invite: ['p_store', 'p_code'],
   set_store_member_role: ['p_store', 'p_user', 'p_role'],
-  remove_store_member: ['p_store', 'p_user']
+  remove_store_member: ['p_store', 'p_user'],
+  delete_my_account: [],
+  keep_alive: []
 };
 function colList(s) {
   const list = String(s || '*').split(',').map(x => x.trim()).filter(Boolean);

@@ -264,5 +264,40 @@ check('기간 안 기록 2개: 10원 → 12원 = 20% 올라감', [pc.from, pc.to
 check('전체 기간: 8원 → 12원 = 50%', C.priceChange(logs, 12).pct, 50);
 check('기간 안 기록이 없으면 null', C.priceChange(logs, 12, '2026-12-01T00:00:00Z'), null);
 
+/* 13. 수수료·부가세 */
+section('13. 수수료·부가세');
+check('설정 없으면 빼는 돈 0', C.salesDeduct(10000, null), { vat: 0, fee: 0, total: 0, feeRate: 0 });
+check('설정 없으면 꺼짐', C.feesActive({}), false);
+check('부가세 포함: 11,000원 → 부가세 1,000원', C.salesDeduct(11000, { vatIncluded: true }).vat, 1000);
+const fx = C.salesDeduct(10000, { cardRate: 1.5, deliveryShare: 40, deliveryRate: 12.5 });
+check('평균 수수료율 = 60%×1.5 + 40%×12.5 = 5.9%', fx.feeRate, 5.9, 1e-9);
+check('수수료 590원', fx.fee, 590, 1e-9);
+check('배달 비율만 있고 배달 수수료 0이면 꺼짐', C.feesActive({ deliveryShare: 30 }), false);
+check('범위 밖(150%·음수)은 0으로', C.normFees({ cardRate: 150, deliveryRate: -3 }), { cardRate: 0, deliveryShare: 0, deliveryRate: 0, vatIncluded: false });
+const mp = C.monthlyProfit([{ complete: true, price: 10000, cost: 4000, deduct: 1000, monthly: 100 }], 300000);
+check('한 달 예상 이익: (10,000 − 4,000 − 1,000) × 100 − 300,000 = 200,000', [mp.deduct, mp.gross, mp.profit], [100000, 500000, 200000]);
+check('deduct 없으면 예전과 같음', C.monthlyProfit([{ complete: true, price: 10000, cost: 4000, monthly: 10 }], 0).profit, 60000);
+
+/* 14. 입력 실수 확인 */
+section('14. 입력 실수 확인 (단위 1000배·말이 안 되는 원가율)');
+const loinG = { id: 'g1', name: '돼지 등심', price: 12000, packSize: 1, packUnit: 'g', packCount: 1 };
+const odd1 = C.menuCost({ name: '로스카츠', price: 8000, items: [{ ingId: 'g1', qty: 150, unit: 'g' }] }, C.indexById([loinG]));
+const s1 = C.sanityIssues(odd1);
+check('1kg을 1g으로 고름 → 재료 하나가 판매가보다 비쌈', [s1.length, s1[0].kind, /판매가보다 비싸요/.test(s1[0].text)], [1, 'line', true]);
+const ok1 = C.menuCost({ name: '로스카츠', price: 8000, items: [{ ingId: 'i1', qty: 150, unit: 'g' }] }, C.indexById([deungsim]));
+check('맞게 적으면 문제 없음 (22.5%)', C.sanityIssues(ok1), []);
+const bigUse = C.menuCost({ name: '로스카츠', price: 8000000, items: [{ ingId: 'i1', qty: 150, unit: 'kg' }] }, C.indexById([deungsim]));
+check('한 그릇 150kg → 쓰는 양이 너무 많음', C.sanityIssues(bigUse)[0].kind, 'use');
+const lowRate = C.menuCost({ name: '로스카츠', price: 8000, items: [{ ingId: 'i1', qty: 15, unit: 'g' }] }, C.indexById([deungsim]));
+check('원가율 2.3% → 너무 낮음', C.sanityIssues(lowRate).map(x => x.kind), ['low']);
+const highRate = C.menuCost({ name: '물', price: 1000, costMode: 'quick', quickCost: 2000 }, new Map());
+check('원가율 200% → 확인', C.sanityIssues(highRate).map(x => x.kind), ['high']);
+check('원가율 120%(손해)는 입력 실수로 보지 않음', C.sanityIssues(C.menuCost({ name: 'x', price: 1000, costMode: 'quick', quickCost: 1200 }, new Map())), []);
+check('재료 단가: 1g에 12,000원 → kg 대신 g', C.ingSanity(loinG).kind, 'high');
+check('재료 단가: 1000kg에 12,000원 → g 대신 kg', C.ingSanity({ price: 12000, packSize: 1000, packUnit: 'kg' }).kind, 'low');
+check('재료 단가: 등심 1kg 12,000원은 정상', C.ingSanity(deungsim), null);
+check('직접 만든 재료는 건너뜀', C.ingSanity({ made: true, price: 1, packSize: 1000, packUnit: 'kg' }), null);
+check('개수: 1개 0.3원 → 확인', C.ingSanity({ price: 9, packSize: 30, packUnit: '개' }).kind, 'low');
+
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

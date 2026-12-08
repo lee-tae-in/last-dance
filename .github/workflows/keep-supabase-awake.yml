@@ -1,0 +1,44 @@
+# Supabase 무료 플랜은 일주일 동안 요청이 없으면 일시 정지돼요.
+# 사흘마다 공개 함수 keep_alive()를 한 번 불러서 정지를 막아요.
+# 주소와 공개 키는 index.html의 APP_CONFIG에서 읽어요. 비밀 값은 쓰지 않아요.
+# 주의: 저장소에 60일 동안 커밋이 없으면 GitHub가 이 예약 실행을 멈출 수 있어요.
+#       Actions 탭에서 다시 켜거나 'Run workflow'로 직접 실행해 주세요.
+name: Supabase 정지 막기
+
+on:
+  schedule:
+    - cron: '17 3 */3 * *'   # 사흘마다 03:17 UTC (한국 시간 12:17)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: index.html
+          sparse-checkout-cone-mode: false
+      - name: keep_alive 호출
+        run: |
+          URL=$(grep -oE "SUPABASE_URL: '[^']+'" index.html | head -1 | cut -d"'" -f2)
+          KEY=$(grep -oE "SUPABASE_ANON_KEY: '[^']+'" index.html | head -1 | cut -d"'" -f2)
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then
+            echo "index.html에서 SUPABASE_URL 또는 공개 키를 찾지 못했어요." >&2
+            exit 1
+          fi
+          for i in 1 2 3; do
+            if curl -fsS -X POST "${URL%/}/rest/v1/rpc/keep_alive" \
+                 -H "apikey: $KEY" -H "Authorization: Bearer $KEY" \
+                 -H "Content-Type: application/json" -d '{}'; then
+              echo
+              echo "접속 완료"
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Supabase에 접속하지 못했어요. 프로젝트가 이미 일시 정지됐는지 대시보드에서 확인해 주세요." >&2
+          exit 1
