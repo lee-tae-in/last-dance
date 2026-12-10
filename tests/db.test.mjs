@@ -161,6 +161,22 @@ await createStore(U.inc, [
 ], true);
 check('미완성 메뉴만 있는 가게 → 가게 수에 안 들어감', await peer(U.me, '일식', '돈카츠류'), { scope: 'minor', stores: 2, avg: 50 });
 
+section('3-1. 업종 예시로 넣고 아직 고치지 않은 메뉴는 제외');
+{
+  const st = appState([rateMenu('로스카츠', 10)]);
+  st.menus[0].starter = true;
+  await asUser(U.inc);
+  const sid = (await db.query('insert into public.stores (store_name, app_state, share_consent) values ($1, $2, true) returning id', ['예시 가게', JSON.stringify(st)])).rows[0].id;
+  check('예시(starter) 메뉴만 있는 가게 → 가게 수에 안 들어감', await peer(U.me, '일식', '돈카츠류'), { scope: 'minor', stores: 2, avg: 50 });
+  delete st.menus[0].starter;
+  await asUser(U.inc);
+  await db.query('update public.stores set app_state = $1 where id = $2', [JSON.stringify(st), sid]);
+  check('고쳐 저장하면(starter 없음) 들어감 → 3곳', (await peer(U.me, '일식', '돈카츠류')).stores, 3);
+  await asUser(U.inc);
+  await db.query('delete from public.stores where id = $1', [sid]);
+  check('지우면 원래대로', await peer(U.me, '일식', '돈카츠류'), { scope: 'minor', stores: 2, avg: 50 });
+}
+
 section('4. 동의 철회');
 await asUser(U.b);
 await db.query('update public.stores set share_consent = false');

@@ -335,6 +335,8 @@ menus as (
          m.value as menu
   from consenting c
   cross join lateral jsonb_array_elements(private.json_array(c.app_state -> 'menus')) as m(value)
+  -- 업종 예시로 넣고 사장님이 아직 고쳐 저장하지 않은 메뉴(starter=true)는 집계에서 뺌
+  where coalesce(m.value ->> 'starter', '') <> 'true'
 ),
 lines as (
   select mn.store_id,

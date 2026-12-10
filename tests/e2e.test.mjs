@@ -142,18 +142,23 @@ try {
   const page = await demoCtx.newPage();
   watch(page, '예시');
 
-  section('A1. 첫 방문 안내 → 예시 가게');
+  section('A1. 첫 화면: 업종 고르기 → 그 업종의 예시 가게');
   await page.goto(BASE);
-  await expectText(page, '.onb-title', '메뉴와 재료를 입력해요', '안내 카드 1');
-  await page.getByRole('button', { name: '다음', exact: true }).click();
-  await expectText(page, '.onb-title', '한 그릇의 재료비와 원가율을 확인해요', '안내 카드 2');
-  await page.getByRole('button', { name: '다음', exact: true }).click();
-  await expectText(page, '.onb-title', '구매처를 바꾸면 한 달에 얼마를 아끼는지 확인해요', '안내 카드 3');
-  check('선택 버튼: 예시 가게 둘러보기', await page.getByRole('button', { name: '예시 가게 둘러보기' }).isVisible(), true);
-  check('선택 버튼: 내 가게 시작하기', await page.getByRole('button', { name: '내 가게 시작하기' }).isVisible(), true);
+  await expectText(page, '#main h1', '어떤 가게를 하세요?', '첫 화면은 업종 고르기 (안내 카드 넘기기 없음)');
+  check('업종 7개', await page.$$eval('#ind-pick .ind-tile b', els => els.map(e => e.textContent)), ['분식', '양식·카츠', '주점', '카페', '베이커리', '고기집', '기타']);
+  check('내 가게 시작하기 버튼', await page.getByRole('button', { name: '내 가게 시작하기 (카카오 로그인)' }).isVisible(), true);
   check('본문 글자 크기 18px', await page.evaluate(() => getComputedStyle(document.body).fontSize), '18px');
-  check('주요 버튼 높이 52px 이상', (await page.getByRole('button', { name: '예시 가게 둘러보기' }).boundingBox()).height >= 52, true);
-  await page.getByRole('button', { name: '예시 가게 둘러보기' }).click();
+  check('업종 버튼 높이 52px 이상', (await page.locator('#pick-katsu').boundingBox()).height >= 52, true);
+  await page.click('#pick-bunsik');
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-gimbap');
+  await expectText(page, '#v-price', '4,000원', '분식 → 바로 예시 분식집 김밥');
+  await expectText(page, '#v-cost', '1,317원', '김밥 재료비 1,167원 + 기본 반찬·물티슈 150원');
+  await nav(page, '#/demo/home');
+  await expectText(page, '#main h1', '예시 분식집', '예시 분식집 홈');
+  check('분식 홈 큰 카드 4개 (메뉴 비교를 앞으로)', await page.$$eval('#home-grid .hc-title', els => els.map(e => e.textContent)), ['메뉴 원가', '손익분기점', '재료 관리', '메뉴 비교']);
+  await nav(page, '#/welcome');
+  check('고른 업종 표시', await page.getAttribute('#pick-bunsik', 'aria-pressed'), 'true');
+  await page.click('#pick-katsu');
   await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
   check('로그인 없이 로스카츠 상세로 바로 이동 (하위 경로 유지)', new URL(page.url()).pathname + new URL(page.url()).hash, SUB + '#/demo/menu/demo-roskatsu');
 
@@ -359,7 +364,9 @@ try {
 
   section('A12. 홈 · 전광판 · 예시 초기화');
   await nav(page, '#/demo/home');
-  for (const t of ['메뉴 원가', '메뉴 비교', '구매처 가격 비교', '손익분기점']) check('홈 카드: ' + t, await page.locator('.home-card .hc-title', { hasText: t }).count() >= 1, true);
+  check('홈 큰 카드(양식·카츠) 4개', await page.$$eval('#home-grid .hc-title', els => els.map(e => e.textContent)), ['메뉴 원가', '손익분기점', '재료 관리', '구매처 가격 비교']);
+  check('나머지 기능은 더보기에 (처음엔 접힘)', [await page.evaluate(() => document.querySelector('#home-more').open), await page.$$eval('#home-more [data-more]', els => els.map(e => e.dataset.more))],
+    [false, ['compare', 'made', 'prices', 'common', 'history', 'sets', 'fees', 'share', 'settings']]);
   const tip1 = await textOf(page, '#ticker-text');
   check('전광판 팁 표시', (tip1 || '').length > 5, true);
   await page.click('#tick-pause');
@@ -768,6 +775,73 @@ try {
   await expectText(page, '#main', /카카오 로그인이 아직 설정되지 않았어요/, '미설정 안내');
   check('예시 가게 버튼 제공', await page.getByRole('button', { name: '예시 가게 둘러보기' }).isVisible(), true);
   check('카카오 버튼 숨김', await page.getByRole('button', { name: '카카오로 시작하기' }).count(), 0);
+
+  section('A15. 업종 바꾸기 (예시 가게) · 더보기 · 화면 안 위치 링크');
+  await nav(page, '#/demo/home');
+  await expectText(page, '#ind-chip', '업종 양식·카츠', '홈 위에 업종 표시');
+  await page.click('#ind-chip');
+  await page.waitForFunction(() => location.hash === '#/demo/settings#industry-h' && !!document.querySelector('#industry-h'));
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'industry-h').catch(() => {});
+  check('설정의 업종 칸으로 바로 이동', await page.evaluate(() => document.activeElement && document.activeElement.id), 'industry-h');
+  check('지금 업종이 선택돼 있음', await page.isChecked('#set-ind-katsu'), true);
+  await page.click('#set-ind-cafe');
+  await expectText(page, '.sheet', /예시 가게를 카페 예시로 바꿀까요\?/, '바꾸기 전에 확인');
+  await page.getByRole('button', { name: '취소' }).click();
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('취소하면 그대로', [await page.isChecked('#set-ind-katsu'), await page.evaluate(() => window.__LW_DEBUG__.Data.demo.storeName)], [true, '예시 돈카츠집']);
+  await page.click('#set-ind-cafe');
+  await page.getByRole('button', { name: '바꾸기' }).click();
+  await toastHas(page, /예시 가게를 카페로 바꿨어요/, '카페 예시로 바뀜');
+  await nav(page, '#/demo/home');
+  await expectText(page, '#main h1', '예시 카페', '예시 카페 홈');
+  check('카페 홈 큰 카드: 직접 만든 재료', await page.$$eval('#home-grid .hc-title', els => els.map(e => e.textContent)), ['메뉴 원가', '손익분기점', '재료 관리', '직접 만든 재료']);
+  check('카페 더보기: 구매처 가격 비교 포함', await page.$$eval('#home-more [data-more]', els => els.map(e => e.dataset.more)), ['compare', 'vendor', 'prices', 'common', 'history', 'sets', 'fees', 'share', 'settings']);
+  await page.click('#home-more summary');
+  await page.click('#home-more [data-more="fees"]');
+  await page.waitForFunction(() => location.hash === '#/demo/settings#fees-h' && !!document.querySelector('#fees-h'));
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'fees-h').catch(() => {});
+  check('더보기 → 설정의 수수료·부가세로 바로', await page.evaluate(() => document.activeElement.id), 'fees-h');
+  await nav(page, '#/demo/home');
+  check('더보기 펼친 상태 기억', await page.evaluate(() => document.querySelector('#home-more').open), true);
+  await nav(page, '#/demo/menu/demo-americano');
+  await expectText(page, '#v-cost', '800원', '아메리카노: 원두 500 + 얼음 150 + 컵·뚜껑·빨대 150');
+  await expectText(page, '#v-rate', '20%', '아메리카노 원가율 20%');
+  await nav(page, '#/demo/menu/new');
+  check('새 메뉴: 카페 → 대분류 디저트·목표 30%', [await page.inputValue('#mf-major'), await page.inputValue('#mf-target')], ['디저트', '30']);
+  await nav(page, '#/demo/ingredients#common-h');
+  check('재료 관리 › 공통 비용 링크가 열림', [await textOf(page, '#main h1'), await page.evaluate(() => document.activeElement.id)], ['재료 관리', 'common-h']);
+  const allInd = await page.evaluate(() => {
+    const D = window.__LW_DEBUG__;
+    return D.industries.map(x => {
+      const st = D.demoFor(x.id), ks = st.menus.map(m => D.costOf(m, st));
+      return [x.id, st.menus.length >= 3, ks.every(k => k.complete), ks.every(k => !window.CostCalc.sanityIssues(k).length), ks.every(k => k.rate > 10 && k.rate < 60)];
+    });
+  });
+  check('7개 업종 예시: 메뉴 3개 이상·모두 계산됨·입력 실수 경고 없음·원가율 10~60%', allInd, allInd.map(r => [r[0], true, true, true, true]));
+  await page.setViewportSize({ width: 360, height: 740 });
+  const indOverflow = [];
+  for (const h of ['#/welcome', '#/demo/home', '#/demo/settings']) {
+    await nav(page, h);
+    const w = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
+    if (w.sw > w.cw) indOverflow.push(h);
+  }
+  check('360px: 업종 고르기·카페 홈·설정 가로 스크롤 없음', indOverflow, []);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nav(page, '#/welcome');
+  await page.click('#pick-etc');
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
+  await toastHas(page, /기타 업종은 따로 준비한 예시가 없어서 돈카츠집 예시를/, '기타 → 돈카츠집 예시와 안내');
+  await nav(page, '#/demo/settings');
+  check('기타로 표시', await page.isChecked('#set-ind-etc'), true);
+  await page.click('#set-ind-meat');
+  await page.getByRole('button', { name: '바꾸기' }).click();
+  await toastHas(page, /고기집으로 바꿨어요/, '고기집 예시');
+  await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo; st.storeName = '바꾼 이름'; });
+  await nav(page, '#/demo/settings');
+  await page.click('[data-act="reset-demo"]');
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await toastHas(page, /처음 상태로 되돌렸어요/, '예시 초기화');
+  check('초기화해도 지금 업종(고기집) 예시로', await page.evaluate(() => [window.__LW_DEBUG__.Data.demo.industry, window.__LW_DEBUG__.Data.demo.storeName]), ['meat', '예시 고깃집']);
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
@@ -921,8 +995,7 @@ try {
   const d1 = await deviceContext('기기1');
   const p1 = d1.p;
   await p1.goto(BASE);
-  await p1.getByRole('button', { name: '건너뛰기' }).click();
-  await p1.getByRole('button', { name: '내 가게 시작하기' }).click();
+  await p1.getByRole('button', { name: '내 가게 시작하기 (카카오 로그인)' }).click();
   await expectText(p1, 'h1', '카카오로 시작하면 어느 휴대폰에서든 내 가게를 불러와요', '로그인 화면');
   await kakaoLogin(p1, U1);
   const oauth = await p1.evaluate(() => JSON.parse(sessionStorage.getItem('mock-last-oauth')));
@@ -937,6 +1010,7 @@ try {
   await expectText(p1, '#main h1', '우리 돈카츠', '홈 제목 = 가게 이름 (내 가게 중복 없음)');
   check('홈에 내 가게 글자는 한 번만', ((await textOf(p1, '#main')) || '').split('내 가게').length - 1 <= 1, true);
   await expectText(p1, '#main', /첫 메뉴를 등록해 볼까요\?/, '빈 가게 안내');
+  check('업종을 안 고르면 빈 가게 + 업종 고르기 표시', [await textOf(p1, '#ind-chip'), await p1.locator('#starter-note').count()], ['업종 고르기', 0]);
 
   section('B2. 메뉴·재료 입력 (같은 화면) · 재료 재사용 · 단위 제한');
   await nav(p1, '#/my/menu/new');
@@ -1275,6 +1349,77 @@ try {
   check('DB: 가게 지워짐', (await sim.admin('select count(*)::int as n from public.stores where owner_id = $1', [U2]))[0].n, 0);
   check('기기에 가게 캐시·로그인 정보 없음', await p2.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('lw.acct') || k.startsWith('lw.store') || k.startsWith('lw-auth'))), []);
   check('다른 계정(U1) 가게는 그대로', (await sim.admin('select count(*)::int as n from public.stores where owner_id = $1', [U1]))[0].n, 1);
+
+  section('B10. 업종 고르고 내 가게 시작 → 예시 채우기 · 업종 바꾸기 · 예시 지우기');
+  const U5 = '55555555-5555-4555-8555-555555555555';
+  const d5 = await deviceContext('기기5');
+  const p5 = d5.p;
+  await p5.goto(BASE);
+  await p5.click('#pick-cafe');
+  await p5.waitForFunction(() => location.hash === '#/demo/menu/demo-americano');
+  await p5.getByRole('button', { name: '내 가게 시작하기' }).first().click();
+  await kakaoLogin(p5, U5);
+  await expectText(p5, '#main h1', '가게 이름이 무엇인가요?', '내 가게 등록');
+  check('첫 화면에서 고른 업종(카페)이 미리 선택됨 · 예시 채우기 켜짐', [await p5.isChecked('#setup-ind-cafe'), await p5.isChecked('#setup-starter')], [true, true]);
+  await p5.fill('#setup-name', '동네 카페');
+  await p5.getByRole('button', { name: '다음' }).click();
+  await expectText(p5, '#main h1', '동네 카페', '홈');
+  await toastHas(p5, /카페 예시 메뉴 4개를 넣어 두었어요/, '예시 채움 안내');
+  await expectText(p5, '#starter-note', /예시로 넣은 메뉴 4개[\s\S]*다른 가게 평균에 들어가지 않아요/, '예시 안내와 집계 제외 안내');
+  check('카페 홈 큰 카드', await p5.$$eval('#home-grid .hc-title', els => els.map(e => e.textContent)), ['메뉴 원가', '손익분기점', '재료 관리', '직접 만든 재료']);
+  check('내 가게 더보기에는 직원 초대 포함', await p5.locator('#home-more [data-more="team"]').count(), 1);
+  await waitSaved(p5);
+  const cafeDb = async () => (await sim.admin(`select app_state from public.stores where owner_id = $1`, [U5]))[0].app_state;
+  let st5 = await cafeDb();
+  check('DB: 업종 cafe · 예시 메뉴 4개(starter) · 판매량 비움', [st5.industry, st5.menus.length, st5.menus.every(m => m.starter === true && m.monthlySales === null)], ['cafe', 4, true]);
+  check('DB: 예시 재료는 추정가', st5.ingredients.every(i => i.priceKind === 'estimate' && i.starter === true), true);
+  await nav(p5, '#/my/menus');
+  check('메뉴 목록에 예시 표시', await p5.locator('#menu-list .badge-est', { hasText: '예시' }).count(), 4);
+  const amId = st5.menus.find(m => m.name === '아메리카노').id;
+  await nav(p5, '#/my/menu/' + amId + '/edit');
+  await p5.fill('#mf-price', '4500');
+  await p5.getByRole('button', { name: '바꾼 내용 저장하기' }).click();
+  await p5.waitForFunction(id => location.hash === '#/my/menu/' + id, amId);
+  await waitSaved(p5);
+  st5 = await cafeDb();
+  check('고쳐 저장한 메뉴는 예시 표시가 빠짐', st5.menus.find(m => m.id === amId).starter, undefined);
+  await nav(p5, '#/my/home');
+  await expectText(p5, '#starter-note', /예시로 넣은 메뉴 3개/, '남은 예시 3개');
+
+  await nav(p5, '#/my/settings');
+  check('설정: 업종 카페', await p5.isChecked('#set-ind-cafe'), true);
+  await p5.check('#set-ind-bunsik');
+  await toastHas(p5, /업종을 분식으로 바꿨어요/, '내 가게는 바로 바뀜');
+  await expectText(p5, '#add-starter', '분식 예시 메뉴·재료 넣기', '바꾼 업종의 예시 넣기 버튼');
+  const amCost = async () => { await nav(p5, '#/my/menu/' + amId); return textOf(p5, '#v-cost'); };
+  const amBefore = await amCost();
+  await nav(p5, '#/my/settings');
+  await p5.click('#add-starter');
+  await expectText(p5, '.sheet', /지금 있는 메뉴의 원가는 바뀌지 않아요/, '넣기 전 확인');
+  await p5.getByRole('button', { name: '넣기' }).click();
+  await toastHas(p5, /예시 메뉴 3개, 재료 \d+개를 넣었어요/, '분식 예시 넣음');
+  await waitSaved(p5);
+  st5 = await cafeDb();
+  check('DB: 업종 bunsik · 메뉴 7개', [st5.industry, st5.menus.length], ['bunsik', 7]);
+  check('계란은 이름이 같아도 한 번만', st5.ingredients.filter(i => i.name === '계란').length, 1);
+  check('있던 메뉴(아메리카노) 원가 그대로', await amCost(), amBefore);
+  await nav(p5, '#/my/menu/new');
+  check('새 메뉴: 분식 → 대분류 분식·목표 35%', [await p5.inputValue('#mf-major'), await p5.inputValue('#mf-target')], ['분식', '35']);
+
+  await nav(p5, '#/my/home');
+  await expectText(p5, '#starter-note', /예시로 넣은 메뉴 6개/, '예시 6개');
+  await p5.getByRole('button', { name: '예시 모두 지우기' }).click();
+  await expectText(p5, '.sheet', /고쳐서 저장한 메뉴와 그 메뉴가 쓰는 재료는 남아요/, '지우기 전 확인');
+  await p5.getByRole('button', { name: '지우기' }).click();
+  await toastHas(p5, /예시 메뉴를 지웠어요/, '예시 지움');
+  check('예시 안내 사라짐', await p5.locator('#starter-note').count(), 0);
+  await waitSaved(p5);
+  st5 = await cafeDb();
+  check('DB: 고쳐 저장한 아메리카노만 남음', st5.menus.map(m => m.name), ['아메리카노']);
+  check('DB: 아메리카노가 쓰는 재료만 남음', st5.ingredients.map(i => i.name).sort(), ['얼음', '원두']);
+  check('DB: 아메리카노에 드는 컵 값은 남기고, 쓰는 메뉴가 없는 예시 공통 비용(분식)은 지움', st5.commonCosts.map(x => x.label), ['컵·뚜껑·빨대']);
+  check('아메리카노 원가 그대로', await amCost(), amBefore);
+  await d5.c.close();
 
   section('B7. 카카오 공급자가 꺼져 있을 때');
   kakaoEnabled = false;
