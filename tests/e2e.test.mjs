@@ -981,6 +981,60 @@ try {
   check('손해 금액은 ‘약 −’ 순서로', /−약/.test(await textOf(page, '.home-card:has-text("손익분기점") .hc-sub')), false);
   await page.click('#search-btn');
   check('돈가스 → 로스카츠·히레카츠', (await gsSearch('돈가스')).filter(x => /카츠$/.test(x)), ['로스카츠', '히레카츠']);
+
+  section('A19. 업종에 맞는 세는 말 · 목표 원가율 안내 · 예시 새 버전 · 누르는 크기');
+  check('돈카츠집은 그대로 그릇', await page.evaluate(() => { location.hash = '#/demo/bep'; return new Promise(r => setTimeout(() => r(document.querySelector('#main h1').textContent), 300)); }), '하루에 몇 그릇 팔아야 본전일까요?');
+  const switchDemo = async (id, label) => {
+    await nav(page, '#/demo/settings');
+    await page.click('#set-ind-' + id);
+    await page.getByRole('button', { name: '바꾸기' }).click();
+    await toastHas(page, new RegExp(label + '(으로|로) 바꿨어요'), label + ' 예시');
+  };
+  await switchDemo('cafe', '카페');
+  await nav(page, '#/demo/bep');
+  await expectText(page, '#main h1', '하루에 몇 잔 팔아야 본전일까요?', '카페: 잔');
+  check('카페 손익분기점 문장', await textOf(page, '#main'), /하루 \d+잔은 팔아야 본전이에요/);
+  check('카페 받침 조사: 잔은 나눠 팔 수 없어서', await textOf(page, '#main'), /잔은 나눠 팔 수 없어서/);
+  await nav(page, '#/demo/menu/demo-americano');
+  check('카페 메뉴: 한 잔 재료비', await textOf(page, '.tiles'), /한 잔 재료비/);
+  check('카페 화면에 그릇이라는 말 없음', /그릇/.test(await textOf(page, '#main')), false);
+  await nav(page, '#/demo/menu/new');
+  check('카페 새 메뉴: 목표 원가율 처음 값 안내', await textOf(page, '#mf-target ~ .field-help, label:has(#mf-target) .field-help'), /처음 값은 카페 기준 30%예요/);
+  check('카페 새 메뉴: 목표 칸 30', await page.inputValue('#mf-target'), '30');
+  await nav(page, '#/demo/menu/demo-americano');
+  await page.click('#suggest-price [data-act="edit-target"]');
+  await expectText(page, '.sheet', /처음 값 30%/, '목표 원가율 바꾸기 창에도 업종 처음 값');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  await switchDemo('bakery', '베이커리');
+  await nav(page, '#/demo/bep');
+  check('베이커리: 개 + 받침 없는 조사(개는)', [await textOf(page, '#main h1'), /개는 나눠 팔 수 없어서/.test(await textOf(page, '#main'))], ['하루에 몇 개 팔아야 본전일까요?', true]);
+  check('베이커리: 받침 없는 조사 (한 개를·개는·개면, 개을 아님)', [await page.evaluate(() => [window.CostCalc.UW.haneul, window.CostCalc.UW.eun, window.CostCalc.UW.imyeon]), /개을|개은|개이면/.test(await textOf(page, '#main'))], [['한 개를', '개는', '개면'], false]);
+  await switchDemo('meat', '고기집');
+  await nav(page, '#/demo/menu/' + await page.evaluate(() => window.__LW_DEBUG__.Data.demo.menus[0].id));
+  check('고기집: 1인분 재료비', await textOf(page, '.tiles'), /1인분 재료비/);
+  await nav(page, '#/demo/menu/new');
+  check('고기집 새 메뉴: 처음 값 40%', await textOf(page, 'label:has(#mf-target) .field-help'), /처음 값은 고기집 기준 40%예요/);
+  await nav(page, '#/demo/home');
+  check('고기집 홈: 인분이면 본전', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /하루 \d+인분이면 본전/);
+
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.storeName = '고친 예시'; });
+  await nav(page, '#/demo/settings');
+  await page.evaluate(() => localStorage.setItem('lw.demo.ver', '1'));
+  await page.reload();
+  await toastHas(page, /예시 가게를 새 내용으로 바꿨어요/, '예전 버전 예시 → 새 예시로');
+  check('같은 업종의 새 예시', await page.evaluate(() => [window.__LW_DEBUG__.Data.demo.industry, window.__LW_DEBUG__.Data.demo.storeName, localStorage.getItem('lw.demo.ver') !== '1']), ['meat', '예시 고깃집', true]);
+  await page.reload();
+  await page.waitForTimeout(300);
+  check('한 번 바꾼 뒤에는 다시 안 바꿈', await page.locator('#toasts', { hasText: '새 내용으로' }).count(), 0);
+
+  await switchDemo('katsu', '양식·카츠');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  check('메뉴 원가: 구매처 가격 비교 링크 누르는 높이 40px 이상', await page.$$eval('.ing-row a.tiny', els => els.filter(e => e.checkVisibility()).every(e => e.getBoundingClientRect().height >= 40)), true);
+  await nav(page, '#/demo/home');
+  check('홈 업종 표시 높이 40px 이상', await page.evaluate(() => document.getElementById('ind-chip').getBoundingClientRect().height >= 40), true);
+  await nav(page, '#/demo/settings');
+  check('설정 이용약관·개인정보처리방침 높이 40px 이상', await page.evaluate(() => ['terms-link', 'privacy-link'].every(id => document.getElementById(id).getBoundingClientRect().height >= 40)), true);
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });

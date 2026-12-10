@@ -404,7 +404,9 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
 .ind-tile:has(input:checked) { border-color: var(--primary); background: var(--primary-weak); }
 .ind-tile:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 .ind-tile:has(input:disabled) { opacity: .6; cursor: default; }
-.ind-chip { display: inline-flex; align-items: center; min-height: 32px; padding: 2px 12px; border-radius: 999px; background: var(--primary-weak); color: var(--primary-text); font-weight: 700; font-size: 15px; text-decoration: none; vertical-align: middle; }
+/* 손가락으로 누르기 쉽게: 글은 작아도 누르는 영역은 40px 이상 */
+.ing-row a.tiny, .tap-link { display: inline-flex; align-items: center; min-height: 40px; padding-right: 8px; }
+.ind-chip { display: inline-flex; align-items: center; min-height: 40px; padding: 2px 12px; border-radius: 999px; background: var(--primary-weak); color: var(--primary-text); font-weight: 700; font-size: 15px; text-decoration: none; vertical-align: middle; }
 .welcome-points { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--text-2); font-size: 17px; }
 details.more > summary { cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 52px; padding: 0 4px; font-weight: 800; font-size: 19px; }
 details.more > summary::-webkit-details-marker { display: none; }
@@ -513,7 +515,7 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
     var base = packBaseQty(ing);
     if (!base) return { ok: false, cost: null, reason: ing.made ? '완성량이 필요해요' : '산 양이 필요해요' };
     var use = toBase(line && line.qty, line && line.unit);
-    if (!(use > 0)) return { ok: false, cost: null, reason: '한 그릇에 쓰는 양이 필요해요' };
+    if (!(use > 0)) return { ok: false, cost: null, reason: '' + UW.han + '에 쓰는 양이 필요해요' };
     if (unitDim(line.unit) !== unitDim(ing.packUnit)) return { ok: false, cost: null, reason: '산 양과 쓰는 양의 단위 종류가 달라요' };
     return { ok: true, cost: price * use / base, use: use, base: base };
   }
@@ -550,7 +552,7 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
       var q = num(menu.quickCost), qOk = q > 0;
       var qIssues = [];
       if (!priceOk) qIssues.push('판매가를 입력해 주세요');
-      if (!qOk) qIssues.push('한 그릇 재료비를 적어 주세요');
+      if (!qOk) qIssues.push('' + UW.han + ' 재료비를 적어 주세요');
       return withCommon({
         quick: true,
         price: priceOk ? price : null,
@@ -680,7 +682,7 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
       return { item: x, menu: info, qty: q, ok: ok, cost: (k.cost || 0) * q, price: (k.price || 0) * q };
     });
     if (!priceOk) issues.push('세트 가격을 적어 주세요');
-    if (n < 2) issues.push('메뉴를 2그릇 이상 넣어 주세요');
+    if (n < 2) issues.push('메뉴를 2' + UW.n + ' 이상 넣어 주세요');
     lines.forEach(function (l) { if (!l.ok) issues.push((l.menu ? l.menu.name : '삭제된 메뉴') + ': ' + (l.menu ? '메뉴 원가 계산이 덜 됐어요' : '메뉴가 없어요')); });
     return {
       price: priceOk ? price : null, cost: cost, regular: regular, discount: priceOk ? regular - price : null,
@@ -878,7 +880,7 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
       if (k.price > 0 && l.cost > k.price) {
         out.push({ kind: 'line', ingId: l.ing.id, text: l.ing.name + ' 한 가지 값이 ' + fmtWon(l.cost) + '으로 판매가보다 비싸요. 산 양이나 쓰는 양의 단위(kg·g, L·mL)를 확인해 주세요.' });
       } else if (dim && SANITY.maxUse[dim] && l.use > SANITY.maxUse[dim]) {
-        out.push({ kind: 'use', ingId: l.ing.id, text: l.ing.name + ': 한 그릇에 쓰는 양(' + fmtQty(l.item.qty, l.item.unit) + ')이 너무 많아요. 단위를 확인해 주세요.' });
+        out.push({ kind: 'use', ingId: l.ing.id, text: l.ing.name + ': ' + UW.han + '에 쓰는 양(' + fmtQty(l.item.qty, l.item.unit) + ')이 너무 많아요. 단위를 확인해 주세요.' });
       }
     });
     if (k.rate !== null && k.rate !== undefined && isFinite(k.rate) && k.cost > 0) {
@@ -965,7 +967,18 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
     return sign + out.trim() + ' 원';
   }
 
+  /** 화면에서 세는 말: 업종에 따라 그릇·잔·개·인분 (기본 그릇). 받침에 따라 조사도 함께 바꿈 */
+  var UNIT_WORDS = {
+    '그릇': { n: '그릇', han: '한 그릇', haneul: '한 그릇을', eun: '그릇은', eul: '그릇을', i: '그릇이', imyeon: '그릇이면', ro: '그릇으로' },
+    '잔': { n: '잔', han: '한 잔', haneul: '한 잔을', eun: '잔은', eul: '잔을', i: '잔이', imyeon: '잔이면', ro: '잔으로' },
+    '개': { n: '개', han: '한 개', haneul: '한 개를', eun: '개는', eul: '개를', i: '개가', imyeon: '개면', ro: '개로' },
+    '인분': { n: '인분', han: '1인분', haneul: '1인분을', eun: '인분은', eul: '인분을', i: '인분이', imyeon: '인분이면', ro: '인분으로' }
+  };
+  var UW = Object.assign({}, UNIT_WORDS['그릇']);
+  function setUnitWord(w) { Object.assign(UW, UNIT_WORDS[w] || UNIT_WORDS['그릇']); return UW; }
+
   root.CostCalc = {
+    UW: UW, setUnitWord: setUnitWord,
     UNITS: UNITS, DIM_UNITS: DIM_UNITS, DIM_BASE: DIM_BASE, DIM_NAME: DIM_NAME, DIM_COMPARE: DIM_COMPARE,
     num: num, isPos: isPos, unitDim: unitDim, toBase: toBase, packBaseQty: packBaseQty, unitPrice: unitPrice, comparePrice: comparePrice,
     lineCost: lineCost, indexById: indexById, menuCost: menuCost, monthlySales: monthlySales, quoteImpact: quoteImpact,
@@ -986,13 +999,14 @@ details.menu-more[open] > summary { margin-bottom: 16px; }
 (function () {
 'use strict';
 var C = window.CostCalc;
+var UW = C.UW; // 화면 문구의 '그릇'(업종에 따라 잔·개·인분) — render 때마다 지금 가게 업종으로 맞춤
 var CONFIG = Object.assign({}, window.APP_CONFIG || {}, window.__LW_CONFIG__ || {});
 var SUPABASE_CDN = {
   src: 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.min.js',
   integrity: 'sha384-WNkkpSDVun++lc5olg6hk3UJoG6WIndnfdfLtjOTYBJYWqroRMUETn46wGgXAmM5'
 };
 var LS = {
-  onboarded: 'lw.onboarded', demo: 'lw.demo.v1', industry: 'lw.industry', theme: 'lw.theme', lastCtx: 'lw.lastCtx', returnTo: 'lw.returnTo', menuMore: 'lw.menuMore',
+  onboarded: 'lw.onboarded', demo: 'lw.demo.v1', demoVer: 'lw.demo.ver', industry: 'lw.industry', theme: 'lw.theme', lastCtx: 'lw.lastCtx', returnTo: 'lw.returnTo', menuMore: 'lw.menuMore',
   acct: function (uid) { return 'lw.acct.v1.' + uid; },
   storeSel: function (uid) { return 'lw.store.' + uid; }
 };
@@ -1014,16 +1028,19 @@ function minorsOf(major) { var c = CATEGORIES.filter(function (x) { return x.maj
 /* 업종: 첫 화면에서 고르고 설정에서 바꿈. 홈에 먼저 보여 줄 기능(rec), 새 메뉴의 기본 대분류·목표 원가율을 정함.
    (메뉴 분류 CATEGORIES는 다른 가게 평균 집계 기준이라 그대로 두고, 업종은 가게 설정으로만 씀) */
 var INDUSTRIES = [
-  { id: 'bunsik', label: '분식', hint: '김밥·떡볶이·라면', major: '분식', target: 35, rec: 'compare', demoName: '예시 분식집' },
-  { id: 'katsu', label: '양식·카츠', hint: '돈카츠·파스타', major: '일식', target: 35, rec: 'vendor', demoName: '예시 돈카츠집' },
-  { id: 'pub', label: '주점', hint: '소주·맥주·안주', major: '기타', target: 30, rec: 'compare', demoName: '예시 주점' },
-  { id: 'cafe', label: '카페', hint: '커피·라테·음료', major: '디저트', target: 30, rec: 'made', demoName: '예시 카페' },
-  { id: 'bakery', label: '베이커리', hint: '빵·구움과자', major: '디저트', target: 30, rec: 'made', demoName: '예시 빵집' },
-  { id: 'meat', label: '고기집', hint: '삼겹살·목살·찌개', major: '한식', target: 40, rec: 'vendor', demoName: '예시 고깃집' },
+  { id: 'bunsik', unit: '그릇', label: '분식', hint: '김밥·떡볶이·라면', major: '분식', target: 35, rec: 'compare', demoName: '예시 분식집' },
+  { id: 'katsu', unit: '그릇', label: '양식·카츠', hint: '돈카츠·파스타', major: '일식', target: 35, rec: 'vendor', demoName: '예시 돈카츠집' },
+  { id: 'pub', unit: '개', label: '주점', hint: '소주·맥주·안주', major: '기타', target: 30, rec: 'compare', demoName: '예시 주점' },
+  { id: 'cafe', unit: '잔', label: '카페', hint: '커피·라테·음료', major: '디저트', target: 30, rec: 'made', demoName: '예시 카페' },
+  { id: 'bakery', unit: '개', label: '베이커리', hint: '빵·구움과자', major: '디저트', target: 30, rec: 'made', demoName: '예시 빵집' },
+  { id: 'meat', unit: '인분', label: '고기집', hint: '삼겹살·목살·찌개', major: '한식', target: 40, rec: 'vendor', demoName: '예시 고깃집' },
   { id: 'etc', label: '기타', hint: '다른 업종', major: '', target: 35, rec: 'vendor', demoName: '' }
 ];
 function industryById(id) { return INDUSTRIES.filter(function (x) { return x.id === id; })[0] || null; }
 function industryOf(st) { return st ? industryById(st.industry) : null; }
+/** 새 메뉴의 목표 원가율 처음 값: 업종마다(카페·베이커리·주점 30%, 고기집 40%, 나머지 35%) */
+function defaultTarget(st) { var ind = industryOf(st); return ind ? ind.target : 35; }
+function targetHelpText(st) { var ind = industryOf(st); return '처음 값은 ' + (ind && ind.id !== 'etc' ? ind.label + ' 기준 ' : '') + defaultTarget(st) + '%예요.'; }
 
 /* 업종별 예시(가격은 2026년 도매 시세를 어림한 추정가 · 사장님이 고쳐 쓰는 출발점).
    재료: [키, 이름, 포장 1개 양, 단위, 포장 수, 산 가격]
@@ -1632,14 +1649,23 @@ function findIng(st, id) { return st.ingredients.filter(function (i) { return i.
 function menusUsing(st, ingId) { return st.menus.filter(function (m) { return (m.items || []).some(function (it) { return it.ingId === ingId; }); }); }
 
 /* ===================== 저장 ===================== */
+/** 앱에 들어 있는 예시 가게 내용이 바뀌면 숫자를 올림. 예전에 저장한 예시는 다음에 열 때 같은 업종의 새 예시로 바꿈 */
+var DEMO_VERSION = 2;
 function ensureDemo() {
   if (Data.demo) return;
   var saved = store.json(LS.demo);
+  if (saved && store.get(LS.demoVer) !== String(DEMO_VERSION)) {
+    Data.demo = demoFor(saved.industry || 'katsu');
+    saveDemo();
+    setTimeout(function () { toast('예시 가게를 새 내용으로 바꿨어요.'); }, 0);
+    return;
+  }
   Data.demo = saved ? normalizeState(saved) : demoState();
   Data.demo.demo = true;
   if (!Data.demo.industry) Data.demo.industry = 'katsu'; // 업종이 생기기 전에 저장한 예시는 돈카츠집
 }
 function saveDemo() {
+  store.set(LS.demoVer, String(DEMO_VERSION));
   App.demoSaveError = !store.set(LS.demo, JSON.stringify(Data.demo));
   if (App.demoSaveError) toast('이 기기에 저장하지 못했어요. 브라우저 저장 공간을 확인해 주세요.', { type: 'error' });
 }
@@ -2365,6 +2391,11 @@ function render(opts) {
     else if (Backend.status === 'loading' || Account.status === 'loading' || Account.status === 'idle') screen = Screens.loading;
     else if (Account.status === 'error') screen = Screens.accountError;
   }
+  /* 세는 말(그릇·잔·개·인분)을 지금 가게 업종에 맞춤 */
+  var stU = null;
+  if (r.ctx && screen !== Screens.login && screen !== Screens.loading && screen !== Screens.accountError) { try { stU = S(); } catch (e) { stU = null; } }
+  var indU = industryOf(stU);
+  C.setUnitWord(indU && indU.unit);
   var html;
   try { html = screen.render(r); } catch (err) {
     console.error(err);
@@ -2440,7 +2471,7 @@ Screens.welcome = {
         return '<button type="button" class="ind-tile" data-act="pick-industry" data-ind="' + x.id + '" id="pick-' + x.id + '"' + (picked === x.id ? ' aria-pressed="true"' : '') + '>' +
           '<b>' + esc(x.label) + '</b><span>' + esc(x.hint) + '</span></button>';
       }).join('') + '</div>' +
-      '<ul class="welcome-points" aria-label="알 수 있는 것"><li>✓ 한 그릇 재료비와 남는 금액</li><li>✓ 하루 몇 그릇 팔아야 본전인지</li><li>✓ 비슷한 가게보다 원가율이 높은지</li></ul>' +
+      '<ul class="welcome-points" aria-label="알 수 있는 것"><li>✓ ' + UW.han + ' 재료비와 남는 금액</li><li>✓ 하루 몇 ' + UW.n + ' 팔아야 본전인지</li><li>✓ 비슷한 가게보다 원가율이 높은지</li></ul>' +
       '<div class="stack-sm"><button type="button" class="btn btn-secondary" data-act="start-my">내 가게 시작하기 (카카오 로그인)</button>' +
       '<p class="tiny center">업종은 나중에 설정에서 바꿀 수 있어요.</p></div></main>';
   }
@@ -2661,7 +2692,7 @@ function menuAlerts(rows) {
   rows.forEach(function (x) {
     if (!x.c.complete) { todo.push({ m: x.m, kind: 'todo', text: '계산이 덜 됐어요 · ' + (x.c.issues[0] || '정보가 모자라요') }); return; }
     var si = C.sanityIssues(x.c);
-    if (x.c.margin < 0 && !si.length) { loss.push({ m: x.m, kind: 'loss', diff: -x.c.margin, text: '한 그릇 팔 때마다 ' + won(-x.c.margin) + ' 손해예요' }); return; }
+    if (x.c.margin < 0 && !si.length) { loss.push({ m: x.m, kind: 'loss', diff: -x.c.margin, text: '' + UW.han + ' 팔 때마다 ' + won(-x.c.margin) + ' 손해예요' }); return; }
     if (si.length) { odd.push({ m: x.m, kind: 'odd', text: si[0].text }); return; }
     var t = targetOf(x.m), cmp = C.compareRate(x.c.rate, t);
     if (cmp && cmp.dir === 'higher') over.push({ m: x.m, kind: 'over', diff: cmp.diff, text: '원가율 ' + pct(x.c.rate) + ' (목표 ' + pct(t) + ')' });
@@ -2691,7 +2722,7 @@ function homeMoreItems(st, c, isDemo, grid) {
     ['vendor', href(c, 'vendor'), '구매처 가격 비교', '재료 ' + st.ingredients.length + '개 · 기록한 가격 ' + st.quotes.length + '개'],
     ['made', href(c, 'ingredients#made-h'), '직접 만든 재료', '소스·육수·반죽·시럽처럼 만들어 쓰는 재료 원가'],
     ['prices', href(c, 'ingredients/prices'), '재료 가격 한꺼번에 고치기', '여러 재료 가격을 한 화면에서 바꿔요'],
-    ['common', href(c, 'ingredients#common-h'), '공통 비용', '기본 반찬·포장 용기처럼 그릇마다 드는 돈'],
+    ['common', href(c, 'ingredients#common-h'), '공통 비용', '기본 반찬·포장 용기처럼 ' + UW.n + '마다 드는 돈'],
     ['history', href(c, 'ingredients'), '가격 변동 기록', '재료의 ✎를 누르면 언제 얼마나 바뀌었는지 보여요'],
     ['sets', href(c, 'menus'), '세트 메뉴', '메뉴 목록 아래에서 여러 메뉴를 묶은 세트 원가를 봐요'],
     ['fees', href(c, 'settings#fees-h'), '수수료·부가세', '카드·배달앱 수수료와 부가세를 빼고 계산해요'],
@@ -2728,7 +2759,7 @@ Screens.home = {
     var alerts = menuAlerts(rows);
     var info = {
       menuSub: rows.length ? '메뉴 ' + rows.length + '개' + (alerts.length ? '' : done.length ? ' · 모두 목표 안' : '') : '첫 메뉴를 추가해 보세요',
-      bepSub: (bep.ok ? '하루 ' + C.fmtNumber(bep.daily, 0) + '그릇이면 본전' : '하루에 몇 그릇 팔아야 본전일까요?') +
+      bepSub: (bep.ok ? '하루 ' + C.fmtNumber(bep.daily, 0) + '' + UW.imyeon + ' 본전' : '하루에 몇 ' + UW.n + ' 팔아야 본전일까요?') +
         (profit.ok ? ' · 한 달 예상 이익 ' + roughWonSigned(profit.profit) : '')
     };
     var ind = industryOf(st), grid = homeGridKeys(st), more = homeMoreItems(st, c, isDemo, grid);
@@ -2742,7 +2773,7 @@ Screens.home = {
         : '<h1>' + esc(st.storeName) + '</h1></div>' + demoBanner()) + starterNoteHtml(st) +
       homeAlertsHtml(alerts, done.length, c) +
       priceAlertHtml(st, c, false) +
-      (!isDemo && !rows.length ? '<div class="card stack-sm"><h2>첫 메뉴를 등록해 볼까요?</h2><p class="muted">메뉴 이름과 판매가, 재료를 한 화면에서 적으면 한 그릇 원가가 계산돼요.</p><a class="btn btn-primary" href="' + href(c, 'menu/new') + '">내 메뉴 추가</a></div>' : '') +
+      (!isDemo && !rows.length ? '<div class="card stack-sm"><h2>첫 메뉴를 등록해 볼까요?</h2><p class="muted">메뉴 이름과 판매가, 재료를 한 화면에서 적으면 ' + UW.han + ' 원가가 계산돼요.</p><a class="btn btn-primary" href="' + href(c, 'menu/new') + '">내 메뉴 추가</a></div>' : '') +
       '<nav class="home-grid" aria-label="주요 기능" id="home-grid">' + grid.map(function (k) { return homeCardFor(k, st, c, info); }).join('') + '</nav>' +
       '<details class="card card-tight more" id="home-more"' + (App.ui.homeMore ? ' open' : '') + '><summary><span>더보기 <span class="tiny">· 다른 기능 ' + more.length + '개</span></span><span class="more-ic" aria-hidden="true">' + ICON.next + '</span></summary>' +
       '<ul class="list">' + more.map(function (x) {
@@ -2804,13 +2835,13 @@ function searchFeatures(st, c) {
   var isDemo = c === 'demo', m0 = st.menus[0], edit = canEdit();
   var f = [
     ['home', '홈', 'home', '첫 화면', '처음 메인 시작'],
-    ['menus', '메뉴 원가', 'menus', '메뉴 목록 · 한 그릇 재료비와 원가율', '메뉴 목록 원가율 원가 레시피 재료비 마진 판매가 메뉴가격'],
-    ['bep', '손익분기점', 'bep', '하루에 몇 그릇 팔아야 본전인지', '본전 손익 몇그릇 고정비 월세 인건비 전기 수도 영업일'],
+    ['menus', '메뉴 원가', 'menus', '메뉴 목록 · ' + UW.han + ' 재료비와 원가율', '메뉴 목록 원가율 원가 레시피 재료비 마진 판매가 메뉴가격'],
+    ['bep', '손익분기점', 'bep', '하루에 몇 ' + UW.n + ' 팔아야 본전인지', '본전 손익 몇' + UW.n + ' 고정비 월세 인건비 전기 수도 영업일'],
     ['profit', '한 달 예상 이익', 'bep#profit-h', '한 달에 남는 돈', '이익 순이익 수익 매출 벌이 남는돈 얼마벌어'],
     ['ingredients', '재료 관리', 'ingredients', '재료 가격·산 양 고치기', '재료 식자재 단가 가격 장보기 산양 용량'],
     ['prices', '재료 가격 한꺼번에 고치기', 'ingredients/prices', '여러 재료 가격을 한 화면에서 바꿔요', '가격 일괄 한꺼번에 한번에 시세 장보기 오른가격'],
     ['made', '직접 만든 재료', 'ingredients#made-h', '소스·육수·반죽·시럽처럼 만들어 쓰는 재료 원가', '소스 육수 반죽 시럽 청 반제품 베이스 크림 양념 만든재료'],
-    ['common', '공통 비용', 'ingredients#common-h', '기본 반찬·포장 용기처럼 그릇마다 드는 돈', '반찬 포장 용기 물티슈 냅킨 컵 빨대 봉투 공통 그릇당'],
+    ['common', '공통 비용', 'ingredients#common-h', '기본 반찬·포장 용기처럼 ' + UW.n + '마다 드는 돈', '반찬 포장 용기 물티슈 냅킨 컵 빨대 봉투 공통 ' + UW.n + '당'],
     ['history', '가격 변동 기록', 'ingredients', '재료의 ✎를 누르면 언제 얼마나 바뀌었는지 보여요', '가격변동 인상 올랐 오름 기록 알림 변동'],
     ['vendor', '구매처 가격 비교', 'vendor', '쇼핑몰·거래처 가격을 비교하고 절약액을 봐요', '구매처 거래처 쇼핑몰 쿠팡 식봄 네이버 최저가 싸게 절약 아끼'],
     ['compare', '메뉴 비교', 'compare', '원가율과 남는 금액을 막대로 비교해요', '효자메뉴 순위 막대 그래프 많이팔리는 비교'],
@@ -2827,7 +2858,7 @@ function searchFeatures(st, c) {
   if (m0) {
     f.push(['peer', '다른 가게 평균과 비교', 'menu/' + encodeURIComponent(m0.id) + '#cmp-h', '메뉴 원가 화면의 원가율 비교', '평균 다른가게 동종 비교 업계']);
     f.push(['options', '옵션 (곱빼기·토핑)', 'menu/' + encodeURIComponent(m0.id) + '#opt-h', '메뉴 원가 화면 › 더 자세히 보기', '옵션 곱빼기 토핑 사리 추가 곱배기 대자']);
-    f.push(['sales', '한 달 판매량', 'menu/' + encodeURIComponent(m0.id) + '#sales-h', '메뉴 원가 화면 › 더 자세히 보기', '판매량 몇그릇 팔림 하루판매']);
+    f.push(['sales', '한 달 판매량', 'menu/' + encodeURIComponent(m0.id) + '#sales-h', '메뉴 원가 화면 › 더 자세히 보기', '판매량 몇' + UW.n + ' 팔림 하루판매']);
   }
   if (!isDemo) {
     f.push(['team', '직원 초대·여러 가게', 'settings#team-h', '직원과 함께 쓰거나 2호점을 추가해요', '직원 알바 초대 권한 2호점 가게추가 가게바꾸기 함께']);
@@ -3046,12 +3077,12 @@ function compareBodyHtml(m, k, st) {
 function salesResultText(m, st) {
   var ms = C.monthlySales(m, st.operatingDays);
   if (ms === null) return '판매량을 입력하면 구매처를 바꿀 때 한 달 절약액을 계산해요.';
-  if (m.salesMode === 'daily') return '하루 ' + C.fmtNumber(C.num(m.dailySales), 1) + '그릇 × 영업일 ' + st.operatingDays + '일 = 월 ' + C.fmtNumber(ms, 1) + '그릇';
-  return '월 ' + C.fmtNumber(ms, 1) + '그릇';
+  if (m.salesMode === 'daily') return '하루 ' + C.fmtNumber(C.num(m.dailySales), 1) + '' + UW.n + ' × 영업일 ' + st.operatingDays + '일 = 월 ' + C.fmtNumber(ms, 1) + '' + UW.n + '';
+  return '월 ' + C.fmtNumber(ms, 1) + '' + UW.n + '';
 }
 function commonLinesHtml(k, c) {
   if (!k.commonLines || !k.commonLines.length) return '';
-  return '<div class="stack-sm" id="common-lines" style="margin-top:8px"><p class="tiny">공통 비용 (그릇당 · <a href="' + href(c, 'ingredients') + '#common-h">고치기</a>)</p><ul class="list">' +
+  return '<div class="stack-sm" id="common-lines" style="margin-top:8px"><p class="tiny">공통 비용 (' + UW.n + '당 · <a href="' + href(c, 'ingredients') + '#common-h">고치기</a>)</p><ul class="list">' +
     k.commonLines.map(function (x) {
       return '<li class="list-item"><span class="li-main li-title">' + esc(x.label || '(이름 없음)') + '</span><span class="li-value" data-common-cost="' + esc(x.id) + '">' + won(C.num(x.amount)) + '</span></li>';
     }).join('') + '</ul></div>';
@@ -3073,7 +3104,7 @@ function suggestHtml(m, k) {
     btn = '<button type="button" class="btn btn-secondary btn-sm" data-act="apply-suggest" data-price="' + p + '">' + won(p) + '으로 바꾸기</button>';
   }
   return '<div class="card-sub stack-sm" id="suggest-price"><p><b>추천 판매가</b> · ' + body + '</p>' +
-    '<p class="tiny">한 그릇 재료비 ' + won(k.cost) + ' ÷ ' + pct(t) + ' = ' + won(k.cost * 100 / t) + ' → 100원 단위로 올렸어요.</p>' +
+    '<p class="tiny">' + UW.han + ' 재료비 ' + won(k.cost) + ' ÷ ' + pct(t) + ' = ' + won(k.cost * 100 / t) + ' → 100원 단위로 올렸어요.</p>' +
     '<div class="row wrap">' + btn + '<button type="button" class="link-btn" data-act="edit-target" style="min-height:44px">목표 원가율 바꾸기</button></div></div>';
 }
 function copyName(st, name) {
@@ -3103,7 +3134,7 @@ Screens.menu = {
       var share = k.cost > 0 && l.ok ? l.cost / k.cost * 100 : 0;
       var nm = l.ing ? l.ing.name : '(삭제된 재료)';
       return '<li class="ing-row"><div><div class="li-title">' + esc(nm) + ' ' + (l.ing ? ingBadge(l.ing) : '') + '</div>' +
-        '<div class="li-sub">한 그릇 ' + esc(C.fmtQty(l.item.qty, l.item.unit)) + (l.ing ? (l.ing.made ? ' · ' + esc(ingAmountText(l.ing)) + '로 만듦' : ' · ' + esc(packText(l.ing)) + ' ' + won(l.ing.price) + '에 구매') : '') + '</div>' +
+        '<div class="li-sub">' + UW.han + ' ' + esc(C.fmtQty(l.item.qty, l.item.unit)) + (l.ing ? (l.ing.made ? ' · ' + esc(ingAmountText(l.ing)) + '로 만듦' : ' · ' + esc(packText(l.ing)) + ' ' + won(l.ing.price) + '에 구매') : '') + '</div>' +
         (l.ok ? '' : '<div class="field-error">' + esc(l.reason) + '</div>') +
         (l.ing ? (l.ing.made ? '<a class="tiny" href="' + href(c, 'ingredients/made/' + encodeURIComponent(l.ing.id)) + '">' + esc(nm) + ' 만드는 법 보기 ›</a>'
           : '<a class="tiny" href="' + href(c, 'vendor/' + encodeURIComponent(l.ing.id)) + '">' + esc(nm) + ' 구매처 가격 비교 ›</a>') : '') + '</div>' +
@@ -3121,9 +3152,9 @@ Screens.menu = {
       '<main id="main" class="stack" tabindex="-1">' +
       '<div class="row between wrap" style="align-items:flex-end"><div><p class="tiny">' + esc(m.major && m.minor ? m.major + ' › ' + m.minor : '분류 없음') + '</p><h1>' + esc(m.name) + '</h1></div>' +
       '<label style="min-width:180px;flex:1 1 180px;max-width:260px"><span class="tiny">다른 메뉴 보기</span><select id="menu-switch" class="select" data-change="switch-menu">' + options + '</select></label></div>' +
-      '<section class="tiles" aria-label="한 그릇 계산 결과">' +
+      '<section class="tiles" aria-label="' + UW.han + ' 계산 결과">' +
       '<div class="tile"><div class="tile-label">판매가</div><div class="tile-value" id="v-price">' + won(k.price) + '</div><button type="button" class="link-btn" data-act="edit-price" style="min-height:44px;padding:4px 0">판매가 바꾸기</button></div>' +
-      '<div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value" id="v-cost">' + won(k.cost) + '</div>' +
+      '<div class="tile"><div class="tile-label">' + UW.han + ' 재료비</div><div class="tile-value" id="v-cost">' + won(k.cost) + '</div>' +
       (k.common > 0 ? '<div class="tile-note" id="v-common-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
       '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value" id="v-rate">' + pct(k.rate) + '</div></div>' +
       '<div class="tile"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (negMargin ? ' neg' : '') + '" id="v-margin">' + won(k.margin) + '</div><div class="tile-note">여기서 월세와 인건비 등을 더 지출해요</div></div>' +
@@ -3135,9 +3166,9 @@ Screens.menu = {
       demoBanner() +
       '<section class="card" aria-labelledby="ing-h"><div class="row between"><h2 id="ing-h">재료별 금액</h2><span class="tiny">비싼 순</span></div>' +
       (isDemoRos ? '<p class="tiny" id="demo-ros-note">시연용 예시예요. 팀 기획안에서 공개 시세로 추정한 원가율(약 56%)을 재료별 금액으로 나눠 구성했어요.</p>' : '') +
-      (k.quick ? commonLinesHtml(k, c) + '<p class="muted" id="quick-note">한 그릇 재료비를 총액(' + won(k.ingCost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
+      (k.quick ? commonLinesHtml(k, c) + '<p class="muted" id="quick-note">' + UW.han + ' 재료비를 총액(' + won(k.ingCost) + ')으로만 적은 메뉴예요. 재료별로 나눠 적으면 어떤 재료가 비싼지, 구매처를 바꾸면 얼마 아끼는지도 볼 수 있어요.</p>' +
         '<a class="btn btn-secondary btn-sm" href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">재료별로 나눠 적기</a>'
-        : lines.length ? (restLines.length ? '<ul class="list">' + topHtml + '</ul><details class="more ing-rest" id="ing-rest"' + (App.ui.ingRestOpen ? ' open' : '') + '><summary><span>나머지 재료 ' + restLines.length + '개 보기 <span class="tiny">· ' + won(restCost) + '</span></span><span class="more-ic" aria-hidden="true">' + ICON.next + '</span></summary><ul class="list">' + restHtml + '</ul></details>' : '<ul class="list">' + lineHtml + '</ul>') + commonLinesHtml(k, c) + '<div class="sum-row"><span>합계 = 한 그릇 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
+        : lines.length ? (restLines.length ? '<ul class="list">' + topHtml + '</ul><details class="more ing-rest" id="ing-rest"' + (App.ui.ingRestOpen ? ' open' : '') + '><summary><span>나머지 재료 ' + restLines.length + '개 보기 <span class="tiny">· ' + won(restCost) + '</span></span><span class="more-ic" aria-hidden="true">' + ICON.next + '</span></summary><ul class="list">' + restHtml + '</ul></details>' : '<ul class="list">' + lineHtml + '</ul>') + commonLinesHtml(k, c) + '<div class="sum-row"><span>합계 = ' + UW.han + ' 재료비</span><span id="v-sum">' + won(k.cost) + '</span></div>' : '<p class="muted">아직 넣은 재료가 없어요.</p>') + '</section>' +
       '<section class="card stack-sm" aria-labelledby="cmp-h"><h2 id="cmp-h">원가율 비교</h2>' +
       '<button type="button" class="switch-row" role="switch" id="peer-switch" aria-checked="' + (st.prefs.showPeer ? 'true' : 'false') + '" data-act="toggle-peer">' +
       '<span class="sw-label">다른 가게 평균과 비교하기</span><span class="row"><span class="switch-state" aria-hidden="true">' + (st.prefs.showPeer ? '켬' : '끔') + '</span><span class="switch" aria-hidden="true"></span></span></button>' +
@@ -3153,8 +3184,8 @@ Screens.menu = {
       '<div class="seg" role="radiogroup" aria-label="판매량 입력 방식">' +
       '<label><input type="radio" name="salesMode" value="monthly" data-change="sales-mode"' + (m.salesMode !== 'daily' ? ' checked' : '') + '><span>월 판매량 직접 입력</span></label>' +
       '<label><input type="radio" name="salesMode" value="daily" data-change="sales-mode"' + (m.salesMode === 'daily' ? ' checked' : '') + '><span>하루 평균 판매량 입력</span></label></div>' +
-      '<label class="field"><span class="field-label">' + (m.salesMode === 'daily' ? '하루에 평균 몇 그릇 파나요?' : '한 달에 몇 그릇 파나요?') + '</span>' +
-      '<div class="input-wrap"><input class="input" id="sales-input" inputmode="decimal" data-input="sales" data-field="sales" autocomplete="off" value="' + esc(plainMoney(m.salesMode === 'daily' ? m.dailySales : m.monthlySales)) + '" placeholder="예) ' + (m.salesMode === 'daily' ? '10' : '250') + '"><span class="suffix">그릇</span></div>' + fieldError('e-sales') + '</label>' +
+      '<label class="field"><span class="field-label">' + (m.salesMode === 'daily' ? '하루에 평균 몇 ' + UW.n + ' 파나요?' : '한 달에 몇 ' + UW.n + ' 파나요?') + '</span>' +
+      '<div class="input-wrap"><input class="input" id="sales-input" inputmode="decimal" data-input="sales" data-field="sales" autocomplete="off" value="' + esc(plainMoney(m.salesMode === 'daily' ? m.dailySales : m.monthlySales)) + '" placeholder="예) ' + (m.salesMode === 'daily' ? '10' : '250') + '"><span class="suffix">' + UW.n + '</span></div>' + fieldError('e-sales') + '</label>' +
       '<p class="muted" id="sales-result" aria-live="polite">' + esc(salesResultText(m, st)) + '</p>' +
       (m.salesMode === 'daily' ? '<p class="tiny">월 영업일수(지금 ' + st.operatingDays + '일)는 <a href="' + href(c, 'bep') + '">손익분기점</a> 화면에서 바꿀 수 있어요.</p>' : '') + '</section>' +
       '</div></details>' +
@@ -3304,7 +3335,7 @@ function setDraftFromForm() {
 }
 function setPreviewHtml(st, x) {
   var k = C.setCost(x, setInfoMap(st));
-  if (!k.count) return '<p class="muted">메뉴마다 몇 그릇 들어가는지 적어 주세요.</p>';
+  if (!k.count) return '<p class="muted">메뉴마다 몇 ' + UW.n + ' 들어가는지 적어 주세요.</p>';
   var tgt = 35;
   var sug = C.suggestPrice(k.cost, tgt);
   return '<p>따로 사면 <b>' + won(k.regular) + '</b> · 재료비 ' + won(k.cost) + '</p>' +
@@ -3321,9 +3352,9 @@ function openSetSheet(id) {
   Sheet.open('set', sheetHead(x ? '세트 수정' : '세트 만들기', '메뉴를 묶어 세트 가격을 정해요') +
     '<form id="set-form" data-submit="set-save" data-id="' + esc(x ? x.id : '') + '" novalidate class="stack-sm">' +
     '<label class="field"><span class="field-label">세트 이름</span><input class="input" id="sf-name" data-field="setName" data-input="set-field" maxlength="30" value="' + esc(x ? x.name : '') + '" placeholder="예) 돈카츠 우동 세트" autocomplete="off">' + fieldError('e-setName') + '</label>' +
-    '<fieldset class="fieldset" data-field="setItems" tabindex="-1"><legend>들어가는 메뉴 <span class="tiny">(그릇 수)</span></legend><ul class="list">' + st.menus.map(function (m) {
+    '<fieldset class="fieldset" data-field="setItems" tabindex="-1"><legend>들어가는 메뉴 <span class="tiny">(' + UW.n + ' 수)</span></legend><ul class="list">' + st.menus.map(function (m) {
       return '<li class="list-item"><label class="li-main" for="sq-' + esc(m.id) + '"><span class="li-title">' + esc(m.name || '(이름 없음)') + '</span><br><span class="li-sub">' + won(C.num(m.price) > 0 ? C.num(m.price) : null) + '</span></label>' +
-        '<div class="input-wrap" style="width:120px;flex:none"><input class="input" id="sq-' + esc(m.id) + '" data-set-menu="' + esc(m.id) + '" data-input="set-field" inputmode="numeric" value="' + (qty[m.id] ? C.fmtNumber(qty[m.id], 0) : '') + '" placeholder="0" aria-label="' + esc((m.name || '메뉴') + ' 그릇 수') + '" autocomplete="off"><span class="suffix">그릇</span></div></li>';
+        '<div class="input-wrap" style="width:120px;flex:none"><input class="input" id="sq-' + esc(m.id) + '" data-set-menu="' + esc(m.id) + '" data-input="set-field" inputmode="numeric" value="' + (qty[m.id] ? C.fmtNumber(qty[m.id], 0) : '') + '" placeholder="0" aria-label="' + esc((m.name || '메뉴') + ' ' + UW.n + ' 수') + '" autocomplete="off"><span class="suffix">' + UW.n + '</span></div></li>';
     }).join('') + '</ul>' + fieldError('e-setItems') + '</fieldset>' +
     '<label class="field"><span class="field-label">세트 가격</span><div class="input-wrap"><input class="input" id="sf-price" data-field="setPrice" data-input="set-field" data-money inputmode="numeric" value="' + esc(x ? plainMoney(x.price) : '') + '" placeholder="예) 11000" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-setPrice') + '</label>' +
     '<div class="card-sub" id="set-preview" aria-live="polite"></div>' +
@@ -3334,8 +3365,8 @@ function saveSet(form) {
   var st = S(), id = form.dataset.id || null, x = setDraftFromForm(), errors = {};
   var badQty = $all('[data-set-menu]').filter(function (el) { var raw = el.value.trim(), q = C.num(raw); return raw !== '' && !(Number.isInteger(q) && q >= 0 && q <= 99); })[0];
   if (!x.name) errors.setName = '세트 이름을 적어 주세요';
-  if (badQty) errors.setItems = '그릇 수는 0~99 사이의 정수로 적어 주세요';
-  else if (x.items.reduce(function (a, it) { return a + it.qty; }, 0) < 2) errors.setItems = '메뉴를 합쳐서 2그릇 이상 넣어 주세요';
+  if (badQty) errors.setItems = '' + UW.n + ' 수는 0~99 사이의 정수로 적어 주세요';
+  else if (x.items.reduce(function (a, it) { return a + it.qty; }, 0) < 2) errors.setItems = '메뉴를 합쳐서 2' + UW.n + ' 이상 넣어 주세요';
   if (!(x.price > 0 && isFinite(x.price))) errors.setPrice = '세트 가격을 0보다 큰 숫자로 적어 주세요';
   if (!showErrors(form, errors)) { if (badQty && errors.setItems && !errors.setName) badQty.focus(); return; }
   var undo = makeUndo(), newSetId = id || newId('set');
@@ -3374,7 +3405,7 @@ function getDraft(r) {
   d = m ? { id: m.id, name: m.name, price: m.price, major: m.major, minor: m.minor, targetRate: m.targetRate, items: clone(m.items || []),
       costMode: m.costMode === 'quick' ? 'quick' : 'items', quickCost: m.quickCost === undefined || m.quickCost === null ? '' : m.quickCost, dirty: false,
       commonSel: commonFor(m.id, st).map(function (x) { return x.id; }) }
-    : { id: null, name: '', price: '', major: industryOf(st) ? industryOf(st).major : '', minor: '', targetRate: industryOf(st) ? industryOf(st).target : 35, items: [], costMode: 'quick', quickCost: '', dirty: false,
+    : { id: null, name: '', price: '', major: industryOf(st) ? industryOf(st).major : '', minor: '', targetRate: defaultTarget(st), items: [], costMode: 'quick', quickCost: '', dirty: false,
       commonSel: (st.commonCosts || []).filter(function (x) { return x.allMenus; }).map(function (x) { return x.id; }) };
   App.ui.drafts[key] = d;
   return d;
@@ -3387,7 +3418,7 @@ function draftLinesHtml(d, st) {
   return '<ul class="list">' + d.items.map(function (it) {
     var ing = map.get(it.ingId), lc = C.lineCost(it, ing), nm = ing ? ing.name : '(삭제된 재료)';
     return '<li class="list-item"><div class="li-main"><div class="li-title">' + esc(nm) + '</div>' +
-      '<div class="li-sub">한 그릇 ' + esc(C.fmtQty(it.qty, it.unit)) + (ing ? (ing.made ? ' · ' + esc(ingAmountText(ing)) : ' · 산 양 ' + esc(packText(ing)) + ' ' + won(ing.price)) : '') + '</div>' +
+      '<div class="li-sub">' + UW.han + ' ' + esc(C.fmtQty(it.qty, it.unit)) + (ing ? (ing.made ? ' · ' + esc(ingAmountText(ing)) : ' · 산 양 ' + esc(packText(ing)) + ' ' + won(ing.price)) : '') + '</div>' +
       (lc.ok ? '' : '<div class="field-error">' + esc(lc.reason) + '</div>') + '</div>' +
       '<div class="li-value">' + (lc.ok ? won(lc.cost) : '–') + '</div>' +
       '<button type="button" class="icon-btn" data-act="edit-line" data-id="' + esc(it.id) + '" aria-label="' + esc(nm + ' 사용량 바꾸기') + '">' + ICON.edit + '</button>' +
@@ -3402,7 +3433,7 @@ function draftCommonHtml(d, st, c) {
   var list = st.commonCosts || [];
   if (!list.length) return '<p class="tiny">튀김유·기본 반찬·포장 용기처럼 모든 메뉴에 드는 비용은 <a href="' + href(c, 'ingredients') + '#common-h">재료 관리 › 공통 비용</a>에 한 번만 적으면 돼요.</p>';
   var sel = d.commonSel || [];
-  return '<fieldset class="fieldset"><legend>이 메뉴에 드는 공통 비용 <span class="tiny">(그릇당)</span></legend><ul class="list">' + list.map(function (x) {
+  return '<fieldset class="fieldset"><legend>이 메뉴에 드는 공통 비용 <span class="tiny">(' + UW.n + '당)</span></legend><ul class="list">' + list.map(function (x) {
     return '<li class="list-item"><label class="row grow" for="mc-' + esc(x.id) + '"><input type="checkbox" class="check" id="mc-' + esc(x.id) + '" data-change="draft-common" data-id="' + esc(x.id) + '"' + (sel.indexOf(x.id) >= 0 ? ' checked' : '') + '>' +
       '<span>' + esc(x.label || '(이름 없음)') + '</span></label><span class="li-value">' + won(C.num(x.amount)) + '</span></li>';
   }).join('') + '</ul></fieldset>';
@@ -3414,7 +3445,7 @@ function netHtml(k, st, c) {
   if (d.vat > 0) parts.push('부가세 ' + won(d.vat));
   if (d.fee > 0) parts.push('수수료 ' + won(d.fee) + ' (평균 ' + C.fmtNumber(d.feeRate, 2) + '%)');
   return '<p class="card-sub small" id="v-net">수수료·부가세까지 빼면 ' +
-    (net < 0 ? '한 그릇 팔 때마다 <b style="color:var(--bad-text)">' + won(-net) + ' 손해</b>예요' : '한 그릇에 <b>' + won(net) + '</b> 남아요') +
+    (net < 0 ? '' + UW.han + ' 팔 때마다 <b style="color:var(--bad-text)">' + won(-net) + ' 손해</b>예요' : '' + UW.han + '에 <b>' + won(net) + '</b> 남아요') +
     ' · ' + esc(parts.join(' · ')) + ' <a href="' + href(c, 'settings') + '#fees-h">설정 바꾸기</a></p>';
 }
 /** 입력 실수 같아 보이는 점 (단위 1000배 차이, 말이 안 되는 원가율) */
@@ -3429,7 +3460,7 @@ function sanityHtml(k, m, c) {
 }
 function draftSummaryHtml(d, st) {
   var k = C.menuCost(draftAsMenu(d), ingMapOf(st), draftCommon(d, st));
-  return '<div class="tiles"><div class="tile"><div class="tile-label">한 그릇 재료비</div><div class="tile-value">' + won(k.cost) + '</div>' +
+  return '<div class="tiles"><div class="tile"><div class="tile-label">' + UW.han + ' 재료비</div><div class="tile-value">' + won(k.cost) + '</div>' +
     (k.common > 0 ? '<div class="tile-note">공통 비용 ' + won(k.common) + ' 포함</div>' : '') + '</div>' +
     '<div class="tile"><div class="tile-label">원가율</div><div class="tile-value">' + pct(k.rate) + '</div></div>' +
     '<div class="tile tile-wide"><div class="tile-label">재료비를 빼고 남는 금액</div><div class="tile-value' + (k.margin < 0 ? ' neg' : '') + '">' + won(k.margin) + '</div><div class="tile-note">' + esc(rateSentence(k.rate)) + '</div></div></div>' +
@@ -3454,17 +3485,17 @@ Screens.menuEdit = {
       '<div class="field"><label class="field-label" for="mf-minor">소분류</label><div id="mf-minor-ctl">' + minorControlHtml(d.major, d.minor) + '</div>' + fieldError('e-minor') +
       '<span class="field-help">다른 가게와 비교할 때 같은 소분류끼리 먼저 비교해요. 예) 로스카츠·히레카츠 → 일식 › 돈카츠류</span></div>' +
       '<label class="field"><span class="field-label">목표 원가율</span><div class="input-wrap"><input class="input" id="mf-target" data-field="targetRate" data-input="draft" data-key="targetRate" inputmode="decimal" value="' + esc(d.targetRate) + '"><span class="suffix">%</span></div>' + fieldError('e-targetRate') +
-      '<span class="field-help">처음에는 35%예요. ‘다른 가게 평균과 비교하기’를 끄면 이 목표와 비교해요.</span></label></section>' +
-      '<section class="card stack-sm" aria-labelledby="mf-ing"><h2 id="mf-ing">한 그릇 재료비</h2>' +
+      '<span class="field-help">' + esc(targetHelpText(st)) + ' ‘다른 가게 평균과 비교하기’를 끄면 이 목표와 비교해요.</span></label></section>' +
+      '<section class="card stack-sm" aria-labelledby="mf-ing"><h2 id="mf-ing">' + UW.han + ' 재료비</h2>' +
       '<div class="seg" role="radiogroup" aria-label="재료비 적는 방법">' +
       '<label><input type="radio" name="costMode" value="quick" data-change="cost-mode"' + (quick ? ' checked' : '') + '><span>총액만 적기</span></label>' +
       '<label><input type="radio" name="costMode" value="items" data-change="cost-mode"' + (quick ? '' : ' checked') + '><span>재료별로 적기</span></label></div>' +
       '<div id="cost-quick" class="stack-sm"' + (quick ? '' : ' hidden') + '>' +
-      '<label class="field"><span class="field-label">한 그릇 재료비를 대충 알면 바로 적어요</span><div class="input-wrap"><input class="input" id="mf-quick" data-field="quickCost" data-input="draft" data-key="quickCost" data-money inputmode="numeric" value="' + esc(plainMoney(d.quickCost)) + '" placeholder="예) 3000" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-quickCost') +
+      '<label class="field"><span class="field-label">' + UW.han + ' 재료비를 대충 알면 바로 적어요</span><div class="input-wrap"><input class="input" id="mf-quick" data-field="quickCost" data-input="draft" data-key="quickCost" data-money inputmode="numeric" value="' + esc(plainMoney(d.quickCost)) + '" placeholder="예) 3000" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-quickCost') +
       '<span class="field-help">판매가와 이 금액만 있으면 원가율이 바로 나와요. 재료별로 나눠 적는 건 나중에 해도 돼요.</span></label>' +
       (d.items.length ? '<p class="tiny">총액으로 저장하면 넣어 둔 재료 ' + d.items.length + '개는 이 메뉴에서 빠져요.</p>' : '') + '</div>' +
       '<div id="cost-items" class="stack-sm"' + (quick ? ' hidden' : '') + '>' +
-      '<p class="tiny">재료마다 산 양·산 가격과 한 그릇에 쓰는 양을 적으면 합계를 계산해요. 한 번 등록한 재료는 다른 메뉴에서 골라 쓸 수 있어요.</p>' +
+      '<p class="tiny">재료마다 산 양·산 가격과 ' + UW.han + '에 쓰는 양을 적으면 합계를 계산해요. 한 번 등록한 재료는 다른 메뉴에서 골라 쓸 수 있어요.</p>' +
       '<div id="draft-lines">' + draftLinesHtml(d, st) + '</div>' + fieldError('e-items') +
       '<button type="button" class="btn btn-secondary" data-act="add-line" id="add-line-btn" data-field="items">' + ICON.plus + ' 재료 추가</button>' +
       '<p class="tiny">재료의 산 가격·산 양은 <a href="' + href(c, 'ingredients') + '">재료 관리</a>에서 고칠 수 있어요(쓰는 메뉴 모두에 적용).</p></div>' +
@@ -3504,7 +3535,7 @@ function saveMenu(form, opts) {
   var t = C.num(d.targetRate);
   if (!(t > 0 && t <= 100)) errors.targetRate = '목표 원가율은 1~100 사이 숫자로 적어 주세요';
   var quick = d.costMode === 'quick';
-  if (quick) { if (!C.isPos(d.quickCost)) errors.quickCost = '한 그릇 재료비를 0보다 큰 숫자로 적어 주세요'; }
+  if (quick) { if (!C.isPos(d.quickCost)) errors.quickCost = '' + UW.han + ' 재료비를 0보다 큰 숫자로 적어 주세요'; }
   else if (!d.items.length) errors.items = '재료를 1개 이상 넣어 주세요';
   if (!showErrors(form, errors)) { toast('빨간 글씨로 표시한 칸을 확인해 주세요.', { type: 'error' }); return; }
   if (!(opts && opts.checked)) {
@@ -3711,10 +3742,10 @@ function lineSheetHtml() {
   } else {
     body = ingFormHtml(ls.form, { sentence: true });
   }
-  return sheetHead(editing ? '재료 사용량 바꾸기' : '재료 추가', '산 것과 한 그릇에 쓰는 양만 적으면 돼요') +
+  return sheetHead(editing ? '재료 사용량 바꾸기' : '재료 추가', '산 것과 ' + UW.han + '에 쓰는 양만 적으면 돼요') +
     '<form id="line-form" data-submit="line-confirm" novalidate class="stack">' + tabs + '<div id="line-tab-body" class="stack-sm">' + body + '</div>' +
-    '<fieldset class="fieldset field"><legend>한 그릇에 얼마나 쓰나요?</legend><div class="qty-row">' +
-    '<input class="input" id="lf-qty" name="qty" data-field="qty" inputmode="decimal" value="' + esc(plainMoney(ls.qty)) + '" placeholder="예) 150" aria-label="한 그릇에 쓰는 양" autocomplete="off">' +
+    '<fieldset class="fieldset field"><legend>' + UW.han + '에 얼마나 쓰나요?</legend><div class="qty-row">' +
+    '<input class="input" id="lf-qty" name="qty" data-field="qty" inputmode="decimal" value="' + esc(plainMoney(ls.qty)) + '" placeholder="예) 150" aria-label="' + UW.han + '에 쓰는 양" autocomplete="off">' +
     '<select class="select" id="lf-unit" name="unit" aria-label="쓰는 양 단위">' + unitOptions(dim, ls.unit) + '</select></div>' + fieldError('e-qty') +
     '<span class="field-help">산 단위가 kg·g이면 g·kg, L·mL이면 mL·L, 개면 개로 적어요.</span></fieldset>' +
     '<p class="card-sub" id="lf-preview" aria-live="polite"></p>' +
@@ -3730,10 +3761,10 @@ function linePreviewUpdate() {
   else { ls.form = readIngForm(form); ing = ingFromForm(ls.form); var pv = $('#if-preview'); if (pv) pv.textContent = ingPreviewText(ls.form); }
   var out = $('#lf-preview');
   if (!out) return;
-  if (!ing) { out.textContent = '재료를 고르고 쓰는 양을 적으면 한 그릇 재료비를 계산해요.'; return; }
+  if (!ing) { out.textContent = '재료를 고르고 쓰는 양을 적으면 ' + UW.han + ' 재료비를 계산해요.'; return; }
   var lc = C.lineCost({ qty: ls.qty, unit: ls.unit }, ing);
   if (!lc.ok) { out.textContent = lc.reason; return; }
-  out.innerHTML = '<span id="lf-sentence">' + esc(lineSentence(ing, ls.qty, ls.unit)) + '</span> → 한 그릇 <b>' + won(lc.cost) + '</b>';
+  out.innerHTML = '<span id="lf-sentence">' + esc(lineSentence(ing, ls.qty, ls.unit)) + '</span> → ' + UW.han + ' <b>' + won(lc.cost) + '</b>';
 }
 /** 예) 돼지 등심 1kg을 12,000원에 사서 한 그릇에 150g 써요 */
 function lineSentence(ing, qty, unit) {
@@ -3741,7 +3772,7 @@ function lineSentence(ing, qty, unit) {
   var last = bought.slice(-1);
   /* g·kg(그램)은 받침 있음, L·mL(리터)는 없음, 한글은 받침 여부로 */
   var josa = /[가-힣]/.test(last) ? ((last.charCodeAt(0) - 0xAC00) % 28 ? '을' : '를') : (last === 'g' ? '을' : '를');
-  return (ing.name ? ing.name + ' ' : '') + bought + josa + ' ' + won(ing.price) + '에 사서 한 그릇에 ' + C.fmtQty(qty, unit) + ' 써요';
+  return (ing.name ? ing.name + ' ' : '') + bought + josa + ' ' + won(ing.price) + '에 사서 ' + UW.han + '에 ' + C.fmtQty(qty, unit) + ' 써요';
 }
 function syncLineUnits() {
   var sel = $('#lf-unit');
@@ -3771,7 +3802,7 @@ function submitLine(form) {
     newIng = readIngForm(form);
     Object.assign(errors, validateIng(newIng, st, null));
   }
-  if (!C.isPos(qty)) errors.qty = '한 그릇에 쓰는 양을 0보다 큰 숫자로 적어 주세요';
+  if (!C.isPos(qty)) errors.qty = '' + UW.han + '에 쓰는 양을 0보다 큰 숫자로 적어 주세요';
   if (!showErrors($('.sheet'), errors)) return;
   if (newIng) {
     ingId = newId('i');
@@ -3846,7 +3877,7 @@ function ingJumpHtml(st, c, made) {
   };
   return '<nav class="card card-tight" id="ing-jump" aria-label="이 화면 아래쪽으로 바로 가기"><ul class="list">' +
     row('jump-made', 'made-h', '직접 만든 재료 <span class="tiny">' + made.length + '개</span>', made.length ? names(made, 'name') : '소스·육수·반죽·시럽 원가 계산') +
-    row('jump-common', 'common-h', '공통 비용 <span class="tiny">' + cc.length + '개</span>', cc.length ? names(cc, 'label') : '기본 반찬·포장 용기처럼 그릇마다 드는 돈') +
+    row('jump-common', 'common-h', '공통 비용 <span class="tiny">' + cc.length + '개</span>', cc.length ? names(cc, 'label') : '기본 반찬·포장 용기처럼 ' + UW.n + '마다 드는 돈') +
     '</ul></nav>';
 }
 
@@ -3894,7 +3925,7 @@ function priceAlertHtml(st, c, onIngScreen) {
     '<ul style="margin:0;padding-left:20px">' + list.slice(0, 3).map(function (x) {
       var im = riseImpact(st, x);
       return '<li><b>' + esc(x.ing.name) + '</b> ' + changeBadge(x.t.pct) +
-        (im && im.diff > 0.5 ? ' · ' + esc(im.menu.name) + ' 한 그릇 재료비 +' + won(im.diff) : menusUsingDeep(st, x.ing.id).length ? '' : ' · 쓰는 메뉴 없음') + '</li>';
+        (im && im.diff > 0.5 ? ' · ' + esc(im.menu.name) + ' ' + UW.han + ' 재료비 +' + won(im.diff) : menusUsingDeep(st, x.ing.id).length ? '' : ' · 쓰는 메뉴 없음') + '</li>';
     }).join('') + '</ul>' +
     (onIngScreen ? '<p class="tiny">재료의 ✎ 버튼을 누르면 가격 변동 기록을 볼 수 있어요.</p>' : '<a class="link-btn" href="' + href(c, 'ingredients') + '">재료 관리에서 기록 보기 ›</a>') + '</section>';
 }
@@ -4134,7 +4165,7 @@ function saveBulkPrices() {
 /* ---------- 공통 비용 (모든 메뉴에 드는 그릇당 비용) ---------- */
 function commonSectionHtml(st) {
   var list = st.commonCosts || [];
-  return '<section class="card stack-sm" aria-labelledby="common-h"><h2 id="common-h">공통 비용 <span class="tiny">(그릇당)</span></h2>' +
+  return '<section class="card stack-sm" aria-labelledby="common-h"><h2 id="common-h">공통 비용 <span class="tiny">(' + UW.n + '당)</span></h2>' +
     '<p class="muted small">튀김유·기본 반찬·공깃밥·포장 용기처럼 여러 메뉴에 똑같이 드는 비용을 한 번만 적으면, 고른 메뉴의 재료비에 더해져요.</p>' +
     (list.length ? '<ul class="list" id="common-list">' + list.map(function (x) {
       var n = st.menus.filter(function (m) { return commonApplies(x, m.id); }).length;
@@ -4150,11 +4181,11 @@ function openCommonSheet(id) {
   var st = S(), cc = id ? findCommon(st, id) : null;
   var v = cc || { label: '', amount: '', allMenus: true, except: [], only: [] };
   var presets = ['튀김유', '기본 반찬', '공깃밥', '포장 용기', '양념·소스', '일회용품'];
-  Sheet.open('common', sheetHead(cc ? '공통 비용 수정' : '공통 비용 추가', '그릇마다 드는 금액을 적어요') +
+  Sheet.open('common', sheetHead(cc ? '공통 비용 수정' : '공통 비용 추가', '' + UW.n + '마다 드는 금액을 적어요') +
     '<form id="common-form" data-submit="common-save" data-id="' + esc(cc ? cc.id : '') + '" novalidate class="stack-sm">' +
     '<label class="field"><span class="field-label">무슨 비용인가요?</span><input class="input" id="cf-label" name="label" data-field="label" maxlength="30" value="' + esc(v.label) + '" placeholder="예) 기본 반찬" autocomplete="off">' + fieldError('e-label') + '</label>' +
     (cc ? '' : '<div class="chips chips-sm">' + presets.map(function (p) { return '<button type="button" class="chip" data-act="common-preset" data-name="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>') +
-    '<label class="field"><span class="field-label">한 그릇에 얼마인가요?</span><div class="input-wrap"><input class="input" id="cf-amount" name="amount" data-field="amount" data-money inputmode="numeric" value="' + esc(plainMoney(v.amount)) + '" placeholder="예) 500" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-amount') +
+    '<label class="field"><span class="field-label">' + UW.han + '에 얼마인가요?</span><div class="input-wrap"><input class="input" id="cf-amount" name="amount" data-field="amount" data-money inputmode="numeric" value="' + esc(plainMoney(v.amount)) + '" placeholder="예) 500" autocomplete="off"><span class="suffix">원</span></div>' + fieldError('e-amount') +
     '<span class="field-help">예) 튀김유 한 통 30,000원으로 100그릇을 튀기면 그릇당 300원</span></label>' +
     (st.menus.length ? '<fieldset class="fieldset"><legend>이 비용이 드는 메뉴</legend><ul class="list">' + st.menus.map(function (m) {
       var on = cc ? commonApplies(cc, m.id) : true;
@@ -4182,7 +4213,7 @@ function saveCommon(form) {
   }, { render: false });
   Sheet.close().then(function () {
     render();
-    toast(josa('‘' + label, '’을/’를') + ' 저장했어요. 고른 메뉴 ' + checked.length + '개의 재료비에 그릇당 ' + won(amount) + '이 더해져요.', { action: { label: '되돌리기', fn: undo } });
+    toast(josa('‘' + label, '’을/’를') + ' 저장했어요. 고른 메뉴 ' + checked.length + '개의 재료비에 ' + UW.n + '당 ' + won(amount) + '이 더해져요.', { action: { label: '되돌리기', fn: undo } });
   });
 }
 function deleteCommon(id) {
@@ -4325,7 +4356,7 @@ Screens.compare = {
       '<p class="tiny">판매가 중 재료비 비율 · 막대 전체 길이 = ' + (maxRate > 100 ? pct(maxRate) : '100%') + '</p>' +
       barsHtml(rateItems, { min: 0, max: maxRate, fmt: pct, color: '--series-cost' }) + '</section>' +
       '<section class="card stack-sm" aria-labelledby="ch-margin"><h2 id="ch-margin">재료비를 빼고 남는 금액 (원)</h2>' +
-      '<p class="tiny">한 그릇 팔 때 남는 돈 · 여기서 월세와 인건비 등을 더 지출해요' + (mMin < 0 ? ' · 왼쪽으로 뻗은 막대는 손해예요' : '') + '</p>' +
+      '<p class="tiny">' + UW.han + ' 팔 때 남는 돈 · 여기서 월세와 인건비 등을 더 지출해요' + (mMin < 0 ? ' · 왼쪽으로 뻗은 막대는 손해예요' : '') + '</p>' +
       barsHtml(marginItems, { min: mMin, max: mMax || 1, fmt: won, color: '--series-margin' }) + '</section>' +
       earnersHtml(st, done, c) +
       (todo.length ? '<div class="notice notice-warn"><strong>계산이 끝나지 않아 빠진 메뉴</strong><ul style="margin:6px 0 0;padding-left:20px">' + todo.map(function (x) {
@@ -4335,7 +4366,7 @@ Screens.compare = {
 };
 
 var EARN_GROUPS = [
-  { id: 'star', title: '효자 메뉴', badge: 'badge-lower', tip: '많이 팔리고 한 그릇에 남는 것도 많아요. 지금처럼 맛과 양을 잘 지켜 주세요.' },
+  { id: 'star', title: '효자 메뉴', badge: 'badge-lower', tip: '많이 팔리고 ' + UW.han + '에 남는 것도 많아요. 지금처럼 맛과 양을 잘 지켜 주세요.' },
   { id: 'volume', title: '많이 팔리지만 남는 게 적어요', badge: 'badge-same', tip: '판매가를 조금 올리거나 재료비를 줄이면 효과가 가장 커요. 많이 팔리니까요.' },
   { id: 'gem', title: '남는 건 많은데 덜 팔려요', badge: 'badge-info', tip: '추천 메뉴로 알리거나 메뉴판 앞쪽에 두면 이익이 늘어요.' },
   { id: 'check', title: '점검이 필요해요', badge: 'badge-higher', tip: '덜 팔리고 남는 것도 적어요. 판매가·재료를 다시 보거나 메뉴 정리를 생각해 보세요.' }
@@ -4346,13 +4377,13 @@ function earnersHtml(st, done, c) {
   var noSales = rows.filter(function (r) { return r.monthly === null; });
   var q = C.menuQuadrants(withSales);
   var head = '<section class="card stack-sm" aria-labelledby="ch-earn" id="earners"><h2 id="ch-earn">한 달에 벌어 주는 돈</h2>' +
-    '<p class="tiny">한 그릇 남는 금액' + (feesOn(st) ? '(수수료·부가세 뺀 뒤)' : '') + ' × 한 달 판매량 · 고정비를 빼기 전 금액이에요</p>';
+    '<p class="tiny">' + UW.han + ' 남는 금액' + (feesOn(st) ? '(수수료·부가세 뺀 뒤)' : '') + ' × 한 달 판매량 · 고정비를 빼기 전 금액이에요</p>';
   var missing = noSales.length ? '<p class="small">판매량을 안 적은 메뉴: ' + noSales.map(function (r) {
     return '<button type="button" class="link-btn" data-act="goto-sales" data-id="' + esc(r.menu.id) + '">' + esc(r.menu.name) + '</button>';
   }).join(', ') + '</p>' : '';
   if (!q.ok) return head + '<p class="muted">판매량을 적은 메뉴가 2개 이상이면 많이 벌어 주는 메뉴와 남는 게 적은 메뉴를 나눠 보여 드려요.</p>' + missing + '</section>';
   var items = q.items.map(function (x) {
-    return { name: x.menu.name, value: x.earn, href: href(c, 'menu/' + encodeURIComponent(x.menu.id)), title: x.menu.name + ' · 한 그릇 ' + won(x.margin) + ' × ' + C.fmtNumber(x.monthly, 1) + '그릇 = ' + won(x.earn) };
+    return { name: x.menu.name, value: x.earn, href: href(c, 'menu/' + encodeURIComponent(x.menu.id)), title: x.menu.name + ' · ' + UW.han + ' ' + won(x.margin) + ' × ' + C.fmtNumber(x.monthly, 1) + '' + UW.n + ' = ' + won(x.earn) };
   });
   var vals = items.map(function (i) { return i.value; });
   var groups = EARN_GROUPS.map(function (g) {
@@ -4362,7 +4393,7 @@ function earnersHtml(st, done, c) {
       '<p class="tiny">' + esc(g.tip) + '</p></div>';
   }).join('');
   return head + barsHtml(items, { min: Math.min.apply(null, [0].concat(vals)), max: Math.max.apply(null, [1].concat(vals)), fmt: function (v) { return C.fmtManwon(v); }, color: '--series-margin' }) +
-    '<p class="tiny">기준: 판매량 평균 ' + C.fmtNumber(q.avgSales, 1) + '그릇 · 한 그릇 남는 금액 평균 ' + won(q.avgMargin) + '</p>' +
+    '<p class="tiny">기준: 판매량 평균 ' + C.fmtNumber(q.avgSales, 1) + '' + UW.n + ' · ' + UW.han + ' 남는 금액 평균 ' + won(q.avgMargin) + '</p>' +
     '<div class="stack-sm" id="earn-groups">' + groups + '</div>' + missing + '</section>';
 }
 
@@ -4409,8 +4440,8 @@ function quoteImpactHtml(st, ing, q) {
       right = s > 0 ? '월 ' + won(p.saving) + ' 절약' : s < 0 ? '<span style="color:var(--bad-text)">월 ' + won(-p.saving) + ' 증가</span>' : '변화 없음';
     } else right = '<button type="button" class="btn btn-secondary btn-sm" data-act="goto-sales" data-id="' + esc(p.menu.id) + '">판매량 입력 필요</button>';
     return '<li class="list-item" style="align-items:flex-start"><div class="li-main"><div class="li-title">' + esc(p.menu.name) + '</div>' +
-      '<div class="li-sub">한 그릇 ' + esc(baseText(p.use, dim)) + ' · ' + (p.monthly !== null ? '월 ' + C.fmtNumber(p.monthly, 1) + '그릇' : '판매량 모름') + '</div>' +
-      (p.costBefore !== null ? '<div class="li-sub">한 그릇 ' + esc(ing.name) + ' 비용 ' + won(p.costBefore) + ' → ' + won(p.costAfter) + '</div>' : '') + '</div>' +
+      '<div class="li-sub">' + UW.han + ' ' + esc(baseText(p.use, dim)) + ' · ' + (p.monthly !== null ? '월 ' + C.fmtNumber(p.monthly, 1) + '' + UW.n + '' : '판매량 모름') + '</div>' +
+      (p.costBefore !== null ? '<div class="li-sub">' + UW.han + ' ' + esc(ing.name) + ' 비용 ' + won(p.costBefore) + ' → ' + won(p.costAfter) + '</div>' : '') + '</div>' +
       '<div class="li-value">' + right + '</div></li>';
   }).join('');
   return '<section class="card stack-sm" id="quote-preview" aria-labelledby="pv-h"><h2 id="pv-h">바꾸면 어떻게 달라질까요?</h2>' +
@@ -4594,18 +4625,18 @@ function bepResultHtml(st) {
       return '<a href="' + href(c, 'menu/' + encodeURIComponent(m.id) + '/edit') + '">' + esc(m.name) + '</a>';
     }).join(', ') + '의 판매가와 재료를 확인해 주세요.</p></div>';
   }
-  if (b.reason === 'nofixed') return '<p class="muted">한 달 고정비를 입력하면 하루에 몇 그릇 팔아야 하는지 계산해요.</p>';
+  if (b.reason === 'nofixed') return '<p class="muted">한 달 고정비를 입력하면 하루에 몇 ' + UW.n + ' 팔아야 하는지 계산해요.</p>';
   if (b.reason === 'margin') {
     var why;
     if (b.mode === 'single' && fon && b.k.margin > 0) {
-      why = esc(b.menu.name) + ' 한 그릇을 팔면 재료비를 빼고 ' + won(b.k.margin) + '이 남지만, 수수료·부가세 ' + won(b.ded.total) + '를 빼면 ' +
+      why = esc(b.menu.name) + ' ' + UW.haneul + ' 팔면 재료비를 빼고 ' + won(b.k.margin) + '이 남지만, 수수료·부가세 ' + won(b.ded.total) + '를 빼면 ' +
         (b.margin < 0 ? won(-b.margin) + ' 손해예요' : '남는 돈이 0원이에요') + '. 그래서 아무리 많이 팔아도 월세·인건비 같은 고정비를 채울 수 없어요.';
     } else if (b.mode === 'single') {
       why = b.margin < 0
-        ? esc(b.menu.name) + ' 한 그릇을 팔면 재료비(' + won(b.k.cost) + ')가 판매가(' + won(b.k.price) + ')보다 ' + won(-b.margin) + ' 더 들어요. 팔수록 손해가 쌓여서 아무리 많이 팔아도 월세·인건비 같은 고정비를 채울 수 없어요.'
-        : esc(b.menu.name) + ' 한 그릇을 팔아도 재료비를 빼면 남는 돈이 0원이에요. 그래서 아무리 많이 팔아도 고정비를 채울 수 없어요.';
+        ? esc(b.menu.name) + ' ' + UW.haneul + ' 팔면 재료비(' + won(b.k.cost) + ')가 판매가(' + won(b.k.price) + ')보다 ' + won(-b.margin) + ' 더 들어요. 팔수록 손해가 쌓여서 아무리 많이 팔아도 월세·인건비 같은 고정비를 채울 수 없어요.'
+        : esc(b.menu.name) + ' ' + UW.haneul + ' 팔아도 재료비를 빼면 남는 돈이 0원이에요. 그래서 아무리 많이 팔아도 고정비를 채울 수 없어요.';
     } else {
-      why = '정한 판매 비율대로 팔면 한 그릇당 평균 ' + won(b.margin) + '이 남아요. 남는 돈이 0원 이하라서 아무리 많이 팔아도 고정비를 채울 수 없어요.';
+      why = '정한 판매 비율대로 팔면 ' + UW.han + '당 평균 ' + won(b.margin) + '이 남아요. 남는 돈이 0원 이하라서 아무리 많이 팔아도 고정비를 채울 수 없어요.';
     }
     return '<div class="notice notice-bad stack-sm"><p><strong>지금 조건에서는 고정비를 채울 수 없어요.</strong></p><p>' + why + '</p><p>판매가를 올리거나, 구매처를 바꿔 재료비를 줄여 보세요.</p></div>';
   }
@@ -4614,14 +4645,14 @@ function bepResultHtml(st) {
     ? b.entries.map(function (e, i) { return e.ratio > 0 ? esc(e.menu.name) + ' ' + pct(b.shares[i] * 100) + '(' + won(e.margin) + ')' : ''; }).filter(Boolean).join(' · ')
     : esc(b.menu.name) + ': 판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + (fon ? ' − 수수료·부가세 ' + won(b.ded.total) : '');
   return '<p><span class="badge badge-info">입력한 재료비와 고정비 기준</span></p>' +
-    '<p class="hero-sentence" id="bep-sentence">하루 ' + C.fmtNumber(b.daily, 0) + '그릇은 팔아야 본전이에요</p>' +
-    '<div class="tiles"><div class="tile"><div class="tile-label">하루 필요 판매량</div><div class="tile-value" id="bep-daily">' + C.fmtNumber(b.daily, 0) + '<span class="tile-unit">그릇</span></div></div>' +
-    '<div class="tile"><div class="tile-label">한 달 필요 판매량</div><div class="tile-value" id="bep-monthly">' + C.fmtNumber(b.monthly, 0) + '<span class="tile-unit">그릇</span></div></div>' +
-    '<div class="tile tile-wide"><div class="tile-label">' + (b.mode === 'multi' ? '한 그릇당 평균 남는 금액' : '한 그릇당 남는 금액') + (fon ? ' (수수료·부가세 뺀 뒤)' : '') + '</div><div class="tile-value" id="bep-margin-value">' + won(b.margin) + '</div><div class="tile-note">' + marginNote + '</div></div></div>' +
+    '<p class="hero-sentence" id="bep-sentence">하루 ' + C.fmtNumber(b.daily, 0) + '' + UW.eun + ' 팔아야 본전이에요</p>' +
+    '<div class="tiles"><div class="tile"><div class="tile-label">하루 필요 판매량</div><div class="tile-value" id="bep-daily">' + C.fmtNumber(b.daily, 0) + '<span class="tile-unit">' + UW.n + '</span></div></div>' +
+    '<div class="tile"><div class="tile-label">한 달 필요 판매량</div><div class="tile-value" id="bep-monthly">' + C.fmtNumber(b.monthly, 0) + '<span class="tile-unit">' + UW.n + '</span></div></div>' +
+    '<div class="tile tile-wide"><div class="tile-label">' + (b.mode === 'multi' ? '' + UW.han + '당 평균 남는 금액' : '' + UW.han + '당 남는 금액') + (fon ? ' (수수료·부가세 뺀 뒤)' : '') + '</div><div class="tile-value" id="bep-margin-value">' + won(b.margin) + '</div><div class="tile-note">' + marginNote + '</div></div></div>' +
     '<details class="card-sub"><summary>어떻게 계산했나요?</summary><div class="stack-sm small" style="margin-top:8px">' +
-    '<p>하루: 고정비 ' + won(b.fixedTotal) + ' ÷ 한 그릇당 남는 금액 ' + C.fmtNumber(b.margin, 2) + '원 ÷ 영업일 ' + b.days + '일 = ' + C.fmtNumber(b.dailyExact, 2) + '그릇 → 모자라지 않게 한 그릇 올려서 <b>' + C.fmtNumber(b.daily, 0) + '그릇</b></p>' +
-    '<p>한 달: 하루 ' + C.fmtNumber(b.daily, 0) + '그릇 × 영업일 ' + b.days + '일 = <b>' + C.fmtNumber(b.monthly, 0) + '그릇</b></p>' +
-    '<p class="tiny">그릇은 나눠 팔 수 없어서 하루 판매량은 항상 올림해요.</p></div></details>' +
+    '<p>하루: 고정비 ' + won(b.fixedTotal) + ' ÷ ' + UW.han + '당 남는 금액 ' + C.fmtNumber(b.margin, 2) + '원 ÷ 영업일 ' + b.days + '일 = ' + C.fmtNumber(b.dailyExact, 2) + '' + UW.n + ' → 모자라지 않게 ' + UW.han + ' 올려서 <b>' + C.fmtNumber(b.daily, 0) + '' + UW.n + '</b></p>' +
+    '<p>한 달: 하루 ' + C.fmtNumber(b.daily, 0) + '' + UW.n + ' × 영업일 ' + b.days + '일 = <b>' + C.fmtNumber(b.monthly, 0) + '' + UW.n + '</b></p>' +
+    '<p class="tiny">' + UW.eun + ' 나눠 팔 수 없어서 하루 판매량은 항상 올림해요.</p></div></details>' +
     '<p class="tiny" id="bep-fee-note">' + esc(feesNoteText(st)) + '</p>';
 }
 /* ---------- 한 달 예상 이익 ---------- */
@@ -4670,11 +4701,11 @@ function profitHtml(st) {
   }
   var gain = p.profit >= 0, fon = feesOn(st);
   var lines = p.included.map(function (r) {
-    return '<li>' + esc(r.menu.name) + ': (' + won(r.price) + ' − ' + won(r.cost) + (fon ? ' − ' + won(r.deduct) : '') + ') × ' + C.fmtNumber(r.monthly, 1) + '그릇 = ' + won((r.price - r.cost - (fon ? r.deduct : 0)) * r.monthly) + '</li>';
+    return '<li>' + esc(r.menu.name) + ': (' + won(r.price) + ' − ' + won(r.cost) + (fon ? ' − ' + won(r.deduct) : '') + ') × ' + C.fmtNumber(r.monthly, 1) + '' + UW.n + ' = ' + won((r.price - r.cost - (fon ? r.deduct : 0)) * r.monthly) + '</li>';
   }).join('');
   return '<p class="hero-sentence" id="profit-sentence">' + (gain ? '한 달에 ' + roughWon(p.profit) + ' 남아요' : '한 달에 ' + roughWon(-p.profit) + ' 모자라요') + '</p>' +
     '<div class="tiles">' +
-    moneyTile('예상 매출', 'pf-revenue', p.revenue, '판매 ' + C.fmtNumber(p.bowls, 1) + '그릇') +
+    moneyTile('예상 매출', 'pf-revenue', p.revenue, '판매 ' + C.fmtNumber(p.bowls, 1) + '' + UW.n + '') +
     moneyTile('재료비', 'pf-material', p.material) +
     (fon ? moneyTile('수수료·부가세', 'pf-deduct', p.deduct) : '') +
     moneyTile('고정비', 'pf-fixed', p.fixedTotal) +
@@ -4694,8 +4725,8 @@ function bepMarginHtml(st) {
   if (b.mode !== 'single' || !b.menu) return '';
   if (!b.k.complete) return '이 메뉴는 아직 계산이 끝나지 않았어요.';
   return feesOn(st)
-    ? '한 그릇당 남는 금액 <b>' + won(b.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ' − 수수료·부가세 ' + won(b.ded.total) + ')'
-    : '한 그릇당 남는 금액 <b>' + won(b.k.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ')';
+    ? '' + UW.han + '당 남는 금액 <b>' + won(b.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ' − 수수료·부가세 ' + won(b.ded.total) + ')'
+    : '' + UW.han + '당 남는 금액 <b>' + won(b.k.margin) + '</b> (판매가 ' + won(b.k.price) + ' − 재료비 ' + won(b.k.cost) + ')';
 }
 function refreshBep() {
   if (App.route.name !== 'bep') return;
@@ -4730,7 +4761,7 @@ Screens.bep = {
         var k = costOf(m, st), idx = b.entries ? b.entries.map(function (e) { return e.menu.id; }).indexOf(m.id) : -1;
         var share = idx >= 0 && b.entries[idx].ratio > 0 ? pct(b.shares[idx] * 100) : '–';
         return '<li class="list-item mix-row"><label class="row grow" for="mx-' + esc(m.id) + '"><input type="checkbox" class="check" id="mx-' + esc(m.id) + '" data-change="mix-toggle" data-id="' + esc(m.id) + '"' + (inMix ? ' checked' : '') + '>' +
-          '<span><b>' + esc(m.name) + '</b><br><span class="tiny">' + (k.complete ? '한 그릇당 남는 금액 ' + won(k.margin) : '계산 전 메뉴') + '</span></span></label>' +
+          '<span><b>' + esc(m.name) + '</b><br><span class="tiny">' + (k.complete ? '' + UW.han + '당 남는 금액 ' + won(k.margin) : '계산 전 메뉴') + '</span></span></label>' +
           '<div class="input-wrap" style="width:96px;flex:none"><input class="input" id="mr-' + esc(m.id) + '" data-input="mix-ratio" data-id="' + esc(m.id) + '" inputmode="decimal" value="' + esc(inMix && x ? plainMoney(x.ratio) : '') + '" aria-label="' + esc(m.name + ' 판매 비율') + '"' + (inMix ? '' : ' disabled') + ' autocomplete="off"></div>' +
           '<span class="tiny nowrap" id="share-' + esc(m.id) + '" style="width:52px;text-align:right">' + share + '</span></li>';
       }).join('') + '</ul></fieldset>' +
@@ -4746,8 +4777,8 @@ Screens.bep = {
         '<button type="button" class="btn btn-secondary" data-act="bep-multi">여러 메뉴로 계산하기</button>';
     }
     return topbar({ title: '손익분기점', back: href(c, 'home') }) +
-      '<main id="main" class="stack" tabindex="-1"><h1>하루에 몇 그릇 팔아야 본전일까요?</h1>' + demoBanner() +
-      '<p class="muted">한 달 고정비를 한 그릇당 남는 금액으로 나눠, 본전이 되는 판매량을 계산해요.</p>' +
+      '<main id="main" class="stack" tabindex="-1"><h1>하루에 몇 ' + UW.n + ' 팔아야 본전일까요?</h1>' + demoBanner() +
+      '<p class="muted">한 달 고정비를 ' + UW.han + '당 남는 금액으로 나눠, 본전이 되는 판매량을 계산해요.</p>' +
       '<section class="card stack-sm" aria-labelledby="fc-h"><h2 id="fc-h">한 달 고정비</h2><ul class="list fc-list">' + fixedRows + '</ul>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-act="add-fixed">' + ICON.plus + ' 비용 항목 추가</button>' +
       '<p id="fixed-total" aria-live="polite">' + fixedTotalHtml(st) + '</p></section>' +
@@ -4759,7 +4790,7 @@ Screens.bep = {
       '<section class="card stack-sm" aria-labelledby="basis-h"><h2 id="basis-h">어떤 메뉴로 계산할까요?</h2>' + basis + '</section>' +
       '<section class="card stack-sm" id="bep-result" aria-live="polite" aria-label="손익분기점 결과">' + bepResultHtml(st) + '</section>' +
       '<section class="card stack-sm" aria-labelledby="profit-h"><h2 id="profit-h">한 달 예상 이익</h2>' +
-      '<p class="tiny">메뉴별 한 달 판매량 × 한 그릇 남는 금액에서 고정비를 빼요.</p>' +
+      '<p class="tiny">메뉴별 한 달 판매량 × ' + UW.han + ' 남는 금액에서 고정비를 빼요.</p>' +
       '<div id="profit-result" class="stack-sm" aria-live="polite">' + profitHtml(st) + '</div></section>' +
       '</main>';
   }
@@ -4922,8 +4953,8 @@ function parseCsv(buf) {
 /* ---------- 내보내기 (엑셀 시트 5개) ---------- */
 function roundWon(n) { return n !== null && isFinite(n) ? Math.round(n) : ''; }
 function workbookSheets(st) {
-  var menuRows = [['메뉴', '대분류', '소분류', '판매가(원)', '한 그릇 재료비(원)', '그중 공통 비용(원)', '원가율(%)', '목표 원가율(%)', '남는 금액(원)', '한 달 판매량(그릇)', '한 달 남는 금액(원)', '상태']];
-  var lineRows = [['메뉴', '재료', '한 그릇 사용량', '단위', '금액(원)']];
+  var menuRows = [['메뉴', '대분류', '소분류', '판매가(원)', '' + UW.han + ' 재료비(원)', '그중 공통 비용(원)', '원가율(%)', '목표 원가율(%)', '남는 금액(원)', '한 달 판매량(' + UW.n + ')', '한 달 남는 금액(원)', '상태']];
+  var lineRows = [['메뉴', '재료', '' + UW.han + ' 사용량', '단위', '금액(원)']];
   st.menus.forEach(function (m) {
     var k = costOf(m, st), ms = C.monthlySales(m, st.operatingDays);
     menuRows.push([m.name, m.major, m.minor, k.price === null ? '' : k.price, roundWon(k.cost), k.common ? roundWon(k.common) : '', k.rate === null ? '' : C.roundHalf(k.rate, 1),
@@ -4943,7 +4974,7 @@ function workbookSheets(st) {
     }
     ingRows.push([i.name, C.num(i.packSize), i.packUnit, C.num(i.packCount) || 1, C.num(i.price), i.priceKind === 'actual' ? '실제 구매가' : '추정가', comparePriceText(i)]);
   });
-  var commonRows = [['항목', '그릇당 금액(원)', '들어가는 메뉴']];
+  var commonRows = [['항목', '' + UW.n + '당 금액(원)', '들어가는 메뉴']];
   (st.commonCosts || []).forEach(function (x) {
     commonRows.push([x.label, C.num(x.amount), st.menus.filter(function (m) { return commonApplies(x, m.id); }).map(function (m) { return m.name; }).join(', ')]);
   });
@@ -5016,7 +5047,7 @@ function shareText(st) {
   });
   if (!st.menus.length) lines.push('아직 등록한 메뉴가 없어요.');
   var b = computeBep(st), p = computeProfit(st);
-  if (b.ok) lines.push('손익분기점: 하루 ' + C.fmtNumber(b.daily, 0) + '그릇 (한 달 고정비 ' + C.fmtManwon(b.fixedTotal) + ')');
+  if (b.ok) lines.push('손익분기점: 하루 ' + C.fmtNumber(b.daily, 0) + '' + UW.n + ' (한 달 고정비 ' + C.fmtManwon(b.fixedTotal) + ')');
   if (p.ok) lines.push('한 달 예상 이익: ' + roughWonSigned(p.profit));
   lines.push('', '우리 가게 원가 계산기로 계산했어요');
   return lines.join('\n');
@@ -5200,7 +5231,7 @@ Screens.print = {
     App.title = '원가표 인쇄';
     var rows = st.menus.map(function (m) { return { m: m, k: costOf(m, st) }; });
     var td = function (v, num) { return '<td' + (num ? ' class="num"' : '') + '>' + v + '</td>'; };
-    var menuTable = '<table class="print-table" id="print-menus"><caption>메뉴별 원가</caption><thead><tr><th>메뉴</th><th class="num">판매가</th><th class="num">한 그릇 재료비</th><th class="num">원가율</th><th class="num">남는 금액</th></tr></thead><tbody>' +
+    var menuTable = '<table class="print-table" id="print-menus"><caption>메뉴별 원가</caption><thead><tr><th>메뉴</th><th class="num">판매가</th><th class="num">' + UW.han + ' 재료비</th><th class="num">원가율</th><th class="num">남는 금액</th></tr></thead><tbody>' +
       rows.map(function (x) {
         return '<tr>' + td(esc(x.m.name)) + td(won(x.k.price), 1) + td(won(x.k.cost), 1) + td(x.k.complete ? pct(x.k.rate) : '입력 필요', 1) + td(won(x.k.margin), 1) + '</tr>';
       }).join('') + '</tbody></table>';
@@ -5208,7 +5239,7 @@ Screens.print = {
       var k = x.k, body = k.quick ? '<tr>' + td('재료비 총액으로 적음') + td('') + td(won(k.ingCost), 1) + '</tr>'
         : k.lines.map(function (l) { return '<tr>' + td(esc(l.ing ? l.ing.name : '(삭제된 재료)')) + td(esc(C.fmtQty(l.item.qty, l.item.unit)), 1) + td(l.ok ? won(l.cost) : '–', 1) + '</tr>'; }).join('');
       body += (k.commonLines || []).map(function (cc) { return '<tr>' + td('공통 비용: ' + esc(cc.label)) + td('') + td(won(C.num(cc.amount)), 1) + '</tr>'; }).join('');
-      return '<table class="print-table recipe"><caption>' + esc(x.m.name) + ' · 판매가 ' + won(k.price) + ' · 원가율 ' + pct(k.rate) + '</caption><thead><tr><th>재료</th><th class="num">한 그릇</th><th class="num">금액</th></tr></thead><tbody>' +
+      return '<table class="print-table recipe"><caption>' + esc(x.m.name) + ' · 판매가 ' + won(k.price) + ' · 원가율 ' + pct(k.rate) + '</caption><thead><tr><th>재료</th><th class="num">' + UW.han + '</th><th class="num">금액</th></tr></thead><tbody>' +
         body + '<tr class="sum">' + td('합계') + td('') + td(won(k.cost), 1) + '</tr></tbody></table>';
     }).join('');
     var ingTable = st.ingredients.length ? '<table class="print-table"><caption>재료 가격</caption><thead><tr><th>재료</th><th>산 양</th><th class="num">산 가격</th><th>비교 단가</th></tr></thead><tbody>' +
@@ -5222,7 +5253,7 @@ Screens.print = {
       '<p class="tiny">인쇄 창에서 ‘대상’을 ‘PDF로 저장’으로 바꾸면 파일로 저장돼요.</p></div>' +
       '<div><h1>' + esc(st.storeName || '우리 가게') + ' 메뉴 원가표</h1><p class="tiny">' + todayStr() + ' 기준 · 우리 가게 원가 계산기</p></div>' +
       (rows.length ? menuTable + recipes : '<p class="muted">아직 등록한 메뉴가 없어요.</p>') + ingTable +
-      '<p class="small">한 달 고정비 ' + won(b.fixedTotal) + (b.ok ? ' · 손익분기점 하루 ' + C.fmtNumber(b.daily, 0) + '그릇' : '') + (p.ok ? ' · 한 달 예상 이익 ' + (p.profit < 0 ? '−' : '') + won(Math.abs(p.profit)) : '') + '</p>' +
+      '<p class="small">한 달 고정비 ' + won(b.fixedTotal) + (b.ok ? ' · 손익분기점 하루 ' + C.fmtNumber(b.daily, 0) + '' + UW.n + '' : '') + (p.ok ? ' · 한 달 예상 이익 ' + (p.profit < 0 ? '−' : '') + won(Math.abs(p.profit)) : '') + '</p>' +
       '</main>';
   }
 };
@@ -5279,7 +5310,7 @@ Screens.settings = {
       '<section class="card stack-sm" aria-labelledby="theme-h"><h2 id="theme-h">화면 모드</h2>' + themeSeg + '</section>' +
       '<section class="card stack-sm" aria-labelledby="help-h"><h2 id="help-h">도움말</h2>' +
       '<button type="button" class="btn btn-ghost" data-act="replay-onb">첫 화면(업종 고르기) 다시 보기</button>' +
-      '<p class="small"><a href="#/terms" id="terms-link">이용약관</a> · <a href="#/privacy" id="privacy-link"><b>개인정보처리방침</b></a></p>' +
+      '<p class="small"><a class="tap-link" href="#/terms" id="terms-link">이용약관</a> · <a class="tap-link" href="#/privacy" id="privacy-link"><b>개인정보처리방침</b></a></p>' +
       '<p class="tiny">' + esc(REF_NOTE) + '</p>' +
       '<p class="tiny">우리 가게 원가 계산기 · 연성대학교 경영학과·유통물류과 팀 Last Dance 공모전 출품작</p></section></main>';
   },
@@ -5619,7 +5650,7 @@ function savePrice(form) {
 function openTargetSheet() {
   var st = S(), m = findMenu(st, App.route.id);
   if (!m) return;
-  Sheet.open('target', sheetHead('목표 원가율 바꾸기', m.name + ' · 처음에는 35%') +
+  Sheet.open('target', sheetHead('목표 원가율 바꾸기', m.name + ' · 처음 값 ' + defaultTarget(S()) + '%') +
     '<form id="target-form" data-submit="target-save" novalidate class="stack-sm"><label class="field"><span class="field-label">목표 원가율</span>' +
     '<div class="input-wrap"><input class="input" id="tf-target" name="target" data-field="target" inputmode="decimal" value="' + esc(m.targetRate) + '" autocomplete="off"><span class="suffix">%</span></div>' + fieldError('e-target') +
     '<span class="field-help">메뉴마다 다르게 정할 수 있어요.</span></label><div class="sheet-actions"><button type="submit" class="btn btn-primary">바꾸기</button></div></form>');
@@ -6121,6 +6152,8 @@ var Changes = {
       });
       return;
     }
+    var nd = App.ui.drafts['my|new'];
+    if (nd && !nd.dirty) delete App.ui.drafts['my|new']; // 아직 손대지 않은 새 메뉴 칸은 새 업종 기본값으로
     commit(function (s) { s.industry = ind.id; });
     store.set(LS.industry, ind.id);
     toast(josa('업종을 ' + ind.label, '으로/로') + ' 바꿨어요. 홈에 맞는 기능을 먼저 보여 드려요.');
