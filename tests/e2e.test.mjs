@@ -133,12 +133,17 @@ if (!CHROME) { console.log('Chrome을 찾지 못했어요. CHROME_PATH 환경 �
 const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--lang=ko-KR'] });
 const ctxOpts = { viewport: { width: 390, height: 844 }, locale: 'ko-KR', deviceScaleFactor: 1 };
 
+/* 메뉴 상세의 '더 자세히 보기'(판매가 나눠 보기·옵션·한 달 판매량)는 처음엔 접혀 있음.
+   그 안을 다루는 기존 테스트를 위해 펼쳐 둔 상태로 시작하고, 접힌 기본값은 A16에서 따로 확인 */
+const openMenuMore = () => { try { if (localStorage.getItem('lw.menuMore') === null) localStorage.setItem('lw.menuMore', '1'); } catch (e) {} };
+
 try {
   /* =====================================================================
      A. 예시 가게 시연 경로 (백엔드 설정 없음)
      ===================================================================== */
   const demoCtx = await browser.newContext({ ...ctxOpts, permissions: ['clipboard-read', 'clipboard-write'] });
   demoCtx.setDefaultTimeout(10000);
+  await demoCtx.addInitScript(openMenuMore);
   const page = await demoCtx.newPage();
   watch(page, '예시');
 
@@ -397,7 +402,7 @@ try {
   await nav(page, '#/demo/home');
   await expectText(page, '#home-alerts', /확인할 메뉴 \d+개/, '확인할 메뉴 카드');
   check('목표를 넘은 로스카츠가 보임', await textOf(page, '#home-alerts'), /로스카츠[\s\S]*목표 초과[\s\S]*원가율 56%/);
-  check('메뉴 원가 카드에 확인할 메뉴 수', await textOf(page, '.home-card:has-text("메뉴 원가") .hc-sub'), /메뉴 4개 · 확인할 메뉴 \d+개/);
+  check('메뉴 원가 카드에는 메뉴 수만 (확인할 메뉴는 위 알림에만)', await textOf(page, '.home-card:has-text("메뉴 원가") .hc-sub'), '메뉴 4개');
   check('손익분기점 카드에 한 달 예상 이익', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익/);
   await page.locator('#home-alerts a', { hasText: '로스카츠' }).click();
   await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
@@ -842,9 +847,51 @@ try {
   await page.click('.sheet [data-act="confirm-yes"]');
   await toastHas(page, /처음 상태로 되돌렸어요/, '예시 초기화');
   check('초기화해도 지금 업종(고기집) 예시로', await page.evaluate(() => [window.__LW_DEBUG__.Data.demo.industry, window.__LW_DEBUG__.Data.demo.storeName]), ['meat', '예시 고깃집']);
+
+  section('A16. 더 단순하게: 메뉴 상세 접기 · 짧은 예시 안내 · 더보기 위치 · 분식 예시 이익');
+  await nav(page, '#/demo/settings');
+  await page.click('#set-ind-bunsik');
+  await page.getByRole('button', { name: '바꾸기' }).click();
+  await toastHas(page, /분식으로 바꿨어요/, '분식 예시');
+  await page.evaluate(() => localStorage.setItem('lw.menuMore', '0'));
+  await nav(page, '#/demo/menu/demo-gimbap');
+  check('더 자세히 보기는 처음엔 접힘', await page.evaluate(() => document.getElementById('menu-more').open), false);
+  check('접혀 있으면 한 달 판매량 입력은 안 보임', await page.isVisible('#sales-input'), false);
+  check('핵심 숫자·재료별 금액·원가율 비교는 바로 보임', [await page.isVisible('#v-rate'), await page.isVisible('#ing-h'), await page.isVisible('#peer-switch')], [true, true, true]);
+  check('순서: 재료별 금액 → 원가율 비교 → 더 자세히 보기', await page.evaluate(() => {
+    const a = document.getElementById('ing-h'), b = document.getElementById('cmp-h'), m = document.getElementById('menu-more');
+    return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(b.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), true);
+  const shortH = await page.evaluate(() => document.documentElement.scrollHeight);
+  check('아래 버튼 글자가 세 줄 이상으로 꺾이지 않음', await page.$$eval('.menu-actions > .btn', els => els.every(e => e.getBoundingClientRect().height < 100)), true);
+  await expectText(page, '#suggest-price', /지키고 있어요\. 그대로 두셔도 돼요/, '목표를 지키면 그대로 두라고 안내');
+  check('값을 내리라는 말로 읽히는 문구 없음', /가장 낮은/.test(await textOf(page, '#suggest-price')), false);
+  await page.click('#menu-more > summary');
+  check('펼치면 한 달 판매량이 보임', await page.isVisible('#sales-input'), true);
+  check('펼친 상태를 기억', await page.waitForFunction(v => localStorage.getItem('lw.menuMore') === v, '1').then(() => '1', () => 'timeout'), '1');
+  const longH = await page.evaluate(() => document.documentElement.scrollHeight);
+  check('접으면 화면이 짧아짐', shortH < longH - 500, true);
+  await nav(page, '#/demo/menu/demo-tteokbokki');
+  check('다른 메뉴에서도 펼친 채로', await page.evaluate(() => document.getElementById('menu-more').open), true);
+  await page.click('#menu-more > summary');
+  check('접은 상태도 기억', await page.waitForFunction(v => localStorage.getItem('lw.menuMore') === v, '0').then(() => '0', () => 'timeout'), '0');
+  await nav(page, '#/demo/menu/demo-gimbap#sales-h');
+  check('한 달 판매량으로 바로 가는 링크면 펼쳐서 보여 줌', [await page.evaluate(() => document.getElementById('menu-more').open), await page.isVisible('#sales-input')], [true, true]);
+  await nav(page, '#/demo/home');
+  check('예시 안내는 한 줄로', await textOf(page, '#demo-banner'), /예시 가게예요\. 바꿔도 이 기기에만 저장돼요\./);
+  check('홈 첫 화면에 큰 카드 2개가 다 보임', await page.evaluate(() => {
+    const cards = document.querySelectorAll('#home-grid .home-card');
+    return cards.length >= 2 && cards[1].getBoundingClientRect().bottom <= innerHeight;
+  }), true);
+  check('더보기가 계절 팁보다 위', await page.evaluate(() => {
+    const m = document.getElementById('home-more'), tk = document.querySelector('.ticker');
+    return !!(m.compareDocumentPosition(tk) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }), true);
+  check('분식 예시 한 달 예상 이익이 플러스', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익 약 [1-9]/);
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
+  await darkCtx.addInitScript(openMenuMore);
   const dp = await darkCtx.newPage();
   watch(dp, '다크');
   await dp.goto(BASE + '#/demo/menu/demo-roskatsu');
@@ -935,6 +982,7 @@ try {
   async function deviceContext(label) {
     const c = await browser.newContext(ctxOpts);
     c.setDefaultTimeout(10000);
+    await c.addInitScript(openMenuMore);
     await c.exposeFunction('__lwMock', req => sim.handle(req));
     await c.addInitScript(mockInit, { url: MOCK_URL, key: 'sb_publishable_mock' });
     await c.route(MOCK_URL + '/**', supabaseRoute);
@@ -1438,6 +1486,7 @@ try {
      ===================================================================== */
   section('C. 실제 supabase-js 불러오기 (SRI 무결성 검사)');
   const rc = await browser.newContext(ctxOpts);
+  await rc.addInitScript(openMenuMore);
   await rc.addInitScript(u => { window.__LW_CONFIG__ = { SUPABASE_URL: u, SUPABASE_ANON_KEY: 'sb_publishable_mock' }; }, MOCK_URL);
   await rc.route(MOCK_URL + '/**', supabaseRoute);
   const rp = await rc.newPage();
