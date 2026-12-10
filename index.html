@@ -2042,6 +2042,7 @@ var ICON = {
   home: svgIcon('<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>'),
   gear: svgIcon('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
   close: svgIcon('<path d="M6 6l12 12M18 6L6 18"/>'),
+  search: svgIcon('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
   bowl: svgIcon('<path d="M3 11h18a9 9 0 0 1-18 0z"/><path d="M8 3.5c0 2 2 2 2 4.5M13 3.5c0 2 2 2 2 4.5"/>'),
   bars: svgIcon('<path d="M5 20V11M12 20V4M19 20v-6"/>'),
   cart: svgIcon('<path d="M3 4h2l2.4 11h10.2L20 7H6.2"/><circle cx="9" cy="19.5" r="1.4"/><circle cx="17" cy="19.5" r="1.4"/>'),
@@ -2093,6 +2094,7 @@ function parsePath(h) {
     if (p[0] === 'settings') return { ctx: c, name: 'settings' };
     if (p[0] === 'share') return { ctx: c, name: 'share' };
     if (p[0] === 'print') return { ctx: c, name: 'print' };
+    if (p[0] === 'search') return { ctx: c, name: 'search' };
     return { ctx: c, name: 'notfound' };
   }
   return { name: 'notfound' };
@@ -2121,6 +2123,7 @@ function onRoute() {
   var prev = App.route || {};
   App.route = r;
   if ((r.name === 'privacy' || r.name === 'terms') && prev.name && prev.name !== 'privacy' && prev.name !== 'terms') App.ui.legalBack = App.lastHash || '';
+  if (r.name === 'search' && prev.name && prev.name !== 'search') App.ui.searchFrom = App.lastHash || '';
   App.lastHash = location.hash;
   if (r.ctx) {
     store.set(LS.lastCtx, r.ctx);
@@ -2231,8 +2234,15 @@ function topbar(o) {
   return '<header class="topbar">' +
     (o.back ? '<a class="icon-btn" href="' + o.back + '" aria-label="뒤로">' + ICON.back + '</a>' : '<span style="width:6px"></span>') +
     '<div class="topbar-title">' + esc(o.title || '') + '</div>' + saveChipHtml() +
+    (o.search === false ? '' : searchBtnHtml()) +
     (o.home === false ? '' : '<a class="icon-btn" href="' + href(ctx(), 'home') + '" aria-label="홈으로">' + ICON.home + '</a>') +
     '</header>';
+}
+/** 맨 위 줄 돋보기: 기능·메뉴·재료 찾기 화면으로 (가게 화면에서만) */
+function searchBtnHtml() {
+  var c = ctx();
+  if (c !== 'demo' && c !== 'my') return '';
+  return '<a class="icon-btn" id="search-btn" href="' + href(c, 'search') + '" aria-label="기능·메뉴·재료 찾기">' + ICON.search + '</a>';
 }
 function roleLabel(role) { return role === 'owner' ? '주인' : role === 'editor' ? '고치기 권한' : role === 'viewer' ? '보기만 권한' : ''; }
 function demoBanner() {
@@ -2716,7 +2726,7 @@ Screens.home = {
     var ind = industryOf(st), grid = homeGridKeys(st), more = homeMoreItems(st, c, isDemo, grid);
     var chip = isDemo || canEdit() ? ' · <a class="ind-chip" id="ind-chip" href="' + href(c, 'settings#industry-h') + '">' + (ind ? '업종 ' + esc(ind.label) : '업종 고르기') + '</a>' : '';
     return '<header class="topbar"><div class="topbar-title row"><span class="brand-mark" aria-hidden="true" style="width:32px;height:32px">' + ICON.bowl + '</span><span>우리 가게 원가 계산기</span></div>' +
-      saveChipHtml() + '<a class="icon-btn" href="' + href(c, 'settings') + '" aria-label="설정">' + ICON.gear + '</a></header>' +
+      saveChipHtml() + searchBtnHtml() + '<a class="icon-btn" href="' + href(c, 'settings') + '" aria-label="설정">' + ICON.gear + '</a></header>' +
       '<main id="main" class="stack" tabindex="-1">' +
       '<div><p class="muted small">' + (isDemo ? '예시 가게' : Account.store && Account.store.role !== 'owner' ? '함께 쓰는 가게 · ' + roleLabel(Account.store.role) : '내 가게') +
       (!isDemo && Account.stores.length > 1 ? ' · <a href="' + href(c, 'settings') + '#team-h" data-act="goto-team">가게 바꾸기</a>' : '') + chip + '</p><h1>' + esc(st.storeName) + '</h1></div>' +
@@ -2779,6 +2789,129 @@ function menuCountText(st) {
   var n = menuListRows(st).length, total = st.menus.length;
   return String(App.ui.menuQuery || '').trim() ? '메뉴 ' + total + '개 중 ' + n + '개' : '메뉴 ' + total + '개';
 }
+/* ---------- 찾기 (맨 위 돋보기) ---------- */
+/** [키, 이름, 주소, 설명, 다른 말(띄어쓰기 없이)] — 사장님이 쓰는 말로도 찾게 */
+function searchFeatures(st, c) {
+  var isDemo = c === 'demo', m0 = st.menus[0], edit = canEdit();
+  var f = [
+    ['home', '홈', 'home', '첫 화면', '처음 메인 시작'],
+    ['menus', '메뉴 원가', 'menus', '메뉴 목록 · 한 그릇 재료비와 원가율', '메뉴 목록 원가율 원가 레시피 재료비 마진'],
+    ['bep', '손익분기점', 'bep', '하루에 몇 그릇 팔아야 본전인지', '본전 손익 몇그릇 고정비 월세 인건비 전기 수도 영업일'],
+    ['profit', '한 달 예상 이익', 'bep#profit-h', '한 달에 남는 돈', '이익 순이익 수익 매출 벌이 남는돈 얼마벌어'],
+    ['ingredients', '재료 관리', 'ingredients', '재료 가격·산 양 고치기', '재료 식자재 단가 가격 장보기 산양 용량'],
+    ['prices', '재료 가격 한꺼번에 고치기', 'ingredients/prices', '여러 재료 가격을 한 화면에서 바꿔요', '가격 일괄 한꺼번에 한번에 시세 장보기 오른가격'],
+    ['made', '직접 만든 재료', 'ingredients#made-h', '소스·육수·반죽·시럽처럼 만들어 쓰는 재료 원가', '소스 육수 반죽 시럽 청 반제품 베이스 크림 양념 만든재료'],
+    ['common', '공통 비용', 'ingredients#common-h', '기본 반찬·포장 용기처럼 그릇마다 드는 돈', '반찬 포장 용기 물티슈 냅킨 컵 빨대 봉투 공통 그릇당'],
+    ['history', '가격 변동 기록', 'ingredients', '재료의 ✎를 누르면 언제 얼마나 바뀌었는지 보여요', '가격변동 인상 올랐 오름 기록 알림 변동'],
+    ['vendor', '구매처 가격 비교', 'vendor', '쇼핑몰·거래처 가격을 비교하고 절약액을 봐요', '구매처 거래처 쇼핑몰 쿠팡 식봄 네이버 최저가 싸게 절약 아끼'],
+    ['compare', '메뉴 비교', 'compare', '원가율과 남는 금액을 막대로 비교해요', '효자메뉴 순위 막대 그래프 많이팔리는 비교'],
+    ['sets', '세트 메뉴', 'menus#sets-h', '여러 메뉴를 묶은 세트 원가', '세트 묶음 콤보 할인 정식'],
+    ['fees', '수수료·부가세', 'settings#fees-h', '카드·배달앱 수수료와 부가세를 빼고 계산해요', '수수료 카드 배달 배민 배달의민족 쿠팡이츠 요기요 부가세 세금 vat 포스'],
+    ['share', '내보내기·공유', 'share', '카카오톡 · 엑셀 · 인쇄 · 엑셀에서 재료 불러오기', '엑셀 카톡 카카오톡 인쇄 프린트 pdf 보내기 내보내기 다운로드 공유 세무사 불러오기 가져오기 업로드'],
+    ['industry', '업종 바꾸기', 'settings#industry-h', '분식·양식·카츠·주점·카페·베이커리·고기집', '업종 분식 카페 주점 베이커리 빵집 고기집 카츠 양식 술집'],
+    ['theme', '화면 모드', 'settings#theme-h', '밝게·어둡게', '다크 어둡게 밝게 화면 테마 야간'],
+    ['settings', '설정', 'settings', '업종 · 화면 모드 · ' + (isDemo ? '예시 초기화' : '데이터 제공 동의 · 로그아웃'), '설정 환경']
+  ];
+  if (edit) f.splice(2, 0, ['menu-new', '새 메뉴 추가', 'menu/new', '메뉴 이름·판매가·재료를 적어요', '메뉴추가 등록 새메뉴 만들기 신메뉴']);
+  if (m0) {
+    f.push(['peer', '다른 가게 평균과 비교', 'menu/' + encodeURIComponent(m0.id) + '#cmp-h', '메뉴 원가 화면의 원가율 비교', '평균 다른가게 동종 비교 업계']);
+    f.push(['options', '옵션 (곱빼기·토핑)', 'menu/' + encodeURIComponent(m0.id) + '#opt-h', '메뉴 원가 화면 › 더 자세히 보기', '옵션 곱빼기 토핑 사리 추가 곱배기 대자']);
+    f.push(['sales', '한 달 판매량', 'menu/' + encodeURIComponent(m0.id) + '#sales-h', '메뉴 원가 화면 › 더 자세히 보기', '판매량 몇그릇 팔림 하루판매']);
+  }
+  if (!isDemo) {
+    f.push(['team', '직원 초대·여러 가게', 'settings#team-h', '직원과 함께 쓰거나 2호점을 추가해요', '직원 알바 초대 권한 2호점 가게추가 가게바꾸기 함께']);
+    f.push(['consent', '데이터 제공 동의', 'settings#consent-h', '다른 가게 평균 집계에 내 가게를 넣을지', '동의 데이터 제공 개인정보']);
+    f.push(['acct', '로그아웃·회원 탈퇴', 'settings#acct-h', '계정', '로그아웃 탈퇴 계정 카카오']);
+  } else {
+    f.push(['demo', '예시 가게 처음 상태로', 'settings#demo-h', '예시 가게를 되돌려요', '초기화 되돌리기 처음 리셋']);
+  }
+  f.push(['privacy', '개인정보처리방침', '#/privacy', '', '개인정보 방침 약관']);
+  return f.map(function (x) { return { key: x[0], label: x[1], url: x[2].charAt(0) === '#' ? x[2] : href(c, x[2]), desc: x[3], kw: x[4] }; });
+}
+function searchNorm(t) { return String(t || '').toLowerCase().replace(/[\s·・,.\-_/()]+/g, ''); }
+function searchScore(q, name, extra) {
+  var n = searchNorm(name);
+  if (!q || !n) return 0;
+  if (n === q) return 100;
+  if (n.indexOf(q) === 0) return 80;
+  if (n.indexOf(q) >= 0) return 60;
+  var words = String(extra || '').split(/\s+/).filter(Boolean);
+  for (var i = 0; i < words.length; i++) {
+    var w = searchNorm(words[i]);
+    if (w && (w === q || w.indexOf(q) === 0)) return 50;
+    if (w && (w.indexOf(q) >= 0 || (w.length >= 2 && q.indexOf(w) >= 0))) return 40;
+  }
+  return 0;
+}
+function searchResults(st, c, query) {
+  var q = searchNorm(query), sortFn = function (a, b) { return b.score - a.score; };
+  var feats = searchFeatures(st, c).map(function (f) { return { f: f, score: searchScore(q, f.label, f.kw + ' ' + f.desc) }; })
+    .filter(function (x) { return x.score > 0; }).sort(sortFn);
+  var menus = st.menus.map(function (m) { return { m: m, score: searchScore(q, m.name, (m.major || '') + ' ' + (m.minor || '')) }; })
+    .filter(function (x) { return x.score > 0; }).sort(sortFn);
+  var ings = st.ingredients.map(function (i) { return { i: i, score: searchScore(q, i.name, '') }; })
+    .filter(function (x) { return x.score > 0; }).sort(sortFn);
+  return { feats: feats, menus: menus, ings: ings };
+}
+var SEARCH_MAX = 8;
+function searchResultsHtml(st, c, query) {
+  var q = String(query || '').trim();
+  if (!q) {
+    return '<section class="card card-tight" aria-labelledby="gs-all-h"><h2 id="gs-all-h" style="padding:4px 4px 0">모든 기능</h2><ul class="list">' +
+      searchFeatures(st, c).map(searchFeatHtml).join('') + '</ul></section>';
+  }
+  var r = searchResults(st, c, q), out = '';
+  if (r.feats.length) out += '<section class="card card-tight" aria-labelledby="gs-f-h"><h2 id="gs-f-h" style="padding:4px 4px 0">기능 <span class="tiny">' + r.feats.length + '개</span></h2><ul class="list">' +
+    r.feats.slice(0, SEARCH_MAX).map(function (x) { return searchFeatHtml(x.f); }).join('') + '</ul></section>';
+  if (r.menus.length) out += '<section class="card card-tight" aria-labelledby="gs-m-h"><h2 id="gs-m-h" style="padding:4px 4px 0">메뉴 <span class="tiny">' + r.menus.length + '개</span></h2><ul class="list">' +
+    r.menus.slice(0, SEARCH_MAX).map(function (x) {
+      var k = costOf(x.m, st);
+      return '<li><a class="list-item pressable gs-item" style="padding:12px 4px" href="' + href(c, 'menu/' + encodeURIComponent(x.m.id)) + '" data-gs="menu"><span class="li-main"><span class="li-title">' + esc(x.m.name || '(이름 없음)') + '</span><br><span class="li-sub">' +
+        esc((x.m.major && x.m.minor ? x.m.major + ' › ' + x.m.minor + ' · ' : '') + '판매가 ' + won(k.price) + ' · 원가율 ' + pct(k.rate)) + '</span></span>' + ICON.next + '</a></li>';
+    }).join('') + '</ul>' +
+    (r.menus.length > SEARCH_MAX ? '<a class="btn btn-ghost btn-sm" href="' + href(c, 'menus') + '" data-act="gs-more-menus" data-q="' + esc(q) + '">메뉴 ' + r.menus.length + '개 모두 보기</a>' : '') + '</section>';
+  if (r.ings.length) out += '<section class="card card-tight" aria-labelledby="gs-i-h"><h2 id="gs-i-h" style="padding:4px 4px 0">재료 <span class="tiny">' + r.ings.length + '개</span></h2><ul class="list">' +
+    r.ings.slice(0, SEARCH_MAX).map(function (x) {
+      var i = x.i, used = menusUsingDeep(st, i.id);
+      return '<li class="stack-sm" style="padding:4px 0"><a class="list-item pressable gs-item" style="padding:12px 4px" href="' + href(c, 'ingredients#ingrow-' + i.id) + '" data-act="gs-open-ing" data-id="' + esc(i.id) + '" data-gs="ing"><span class="li-main"><span class="li-title">' + esc(i.name) + '</span><br><span class="li-sub">' +
+        esc((i.made ? '직접 만든 재료 · ' : packText(i) + ' ' + won(i.price) + ' · ') + (used.length ? '쓰는 메뉴 ' + used.length + '개' : '쓰는 메뉴 없음')) + '</span></span>' + ICON.next + '</a>' +
+        (i.made ? '' : '<a class="tiny" style="padding:0 4px 8px" href="' + href(c, 'vendor/' + encodeURIComponent(i.id)) + '">' + esc(i.name) + ' 구매처 가격 비교 ›</a>') + '</li>';
+    }).join('') + '</ul></section>';
+  if (!out) out = '<div class="card stack-sm" id="gs-empty"><p><strong>‘' + esc(q) + '’에 맞는 기능·메뉴·재료가 없어요.</strong></p><p class="muted small">글자를 줄이거나 다른 말로 찾아보세요. 예) 수수료, 본전, 엑셀, 메뉴 이름</p>' +
+    '<button type="button" class="btn btn-ghost btn-sm" data-act="gs-clear">모든 기능 보기</button></div>';
+  return out;
+}
+function searchFeatHtml(f) {
+  return '<li><a class="list-item pressable gs-item" style="padding:12px 4px" href="' + f.url + '" data-gs="feat" data-key="' + esc(f.key) + '"><span class="li-main"><span class="li-title">' + esc(f.label) + '</span>' +
+    (f.desc ? '<br><span class="li-sub">' + esc(f.desc) + '</span>' : '') + '</span>' + ICON.next + '</a></li>';
+}
+function refreshSearch() {
+  if (App.route.name !== 'search') return;
+  var box = $('#gs-results');
+  if (box) box.innerHTML = searchResultsHtml(S(), ctx(), App.ui.searchQuery);
+}
+Screens.search = {
+  render: function (r) {
+    var st = S(), c = r.ctx;
+    App.title = '찾기';
+    return topbar({ title: '찾기', back: App.ui.searchFrom || href(c, 'home'), search: false }) +
+      '<main id="main" class="stack" tabindex="-1"><h1 class="sr-only">기능·메뉴·재료 찾기</h1>' +
+      '<form class="gs-form" data-submit="global-search" role="search" novalidate><label class="field"><span class="field-label">무엇을 찾으세요?</span>' +
+      '<input class="input" type="search" id="gs-input" name="q" data-input="global-search" enterkeyhint="go" placeholder="예) 수수료, 김밥, 등심" autocomplete="off" value="' + esc(App.ui.searchQuery || '') + '"></label>' +
+      '<p class="tiny">기능 이름이나 메뉴·재료 이름을 적으면 바로 그 화면으로 가요. ‘카드’, ‘본전’, ‘엑셀’처럼 평소 쓰는 말도 돼요.</p></form>' +
+      '<div id="gs-results" class="stack" aria-live="polite">' + searchResultsHtml(st, c, App.ui.searchQuery) + '</div></main>';
+  },
+  mount: function () {
+    var el = $('#gs-input');
+    if (el && !Sheet.current) setTimeout(function () { if (App.route.name === 'search' && document.activeElement !== el) { el.focus({ preventScroll: true }); if (el.value) el.select(); } }, 0);
+  }
+};
+function globalSearchSubmit(form) {
+  var first = $('#gs-results .gs-item');
+  if (!String(App.ui.searchQuery || '').trim() || !first) return;
+  first.click();
+}
+
 function refreshMenuList() {
   if (App.route.name !== 'menus') return;
   var st = S(), ul = $('#menu-list'), cnt = $('#menu-count');
@@ -3624,7 +3757,7 @@ function ingRowHtml(st, i, c) {
   var sub = i.made
     ? '<div class="li-sub">완성량 ' + esc(C.fmtQty(i.packSize, i.packUnit)) + ' · 들어간 재료 ' + (i.recipe || []).length + '개 · 재료비 ' + (C.num(i.price) > 0 ? won(i.price) : '계산 덜 됨') + '</div>'
     : '<div class="li-sub">산 양 ' + esc(packText(i)) + ' · ' + won(i.price) + '</div>';
-  return '<li class="list-item" style="align-items:flex-start" data-ing="' + esc(i.id) + '"><div class="li-main"><div class="li-title">' + esc(i.name) + ' ' + ingBadge(i) + (t ? ' ' + trendBadge(t) : '') + '</div>' + sub +
+  return '<li class="list-item" style="align-items:flex-start" id="ingrow-' + esc(i.id) + '" data-ing="' + esc(i.id) + '"><div class="li-main"><div class="li-title">' + esc(i.name) + ' ' + ingBadge(i) + (t ? ' ' + trendBadge(t) : '') + '</div>' + sub +
     '<div class="li-sub">' + esc(comparePriceText(i)) + '</div>' +
     (C.ingSanity(i) ? '<div class="field-error ing-odd">' + esc(C.ingSanity(i).text) + '</div>' : '') +
     (inMade.length ? '<div class="tiny">넣은 직접 만든 재료: ' + esc(inMade.map(function (x) { return x.name; }).join(', ')) + '</div>' : '') +
@@ -3633,6 +3766,13 @@ function ingRowHtml(st, i, c) {
     '<button type="button" class="icon-btn" data-act="delete-ing" data-id="' + esc(i.id) + '" aria-label="' + esc(i.name + ' 삭제') + '">' + ICON.trash + '</button></div></li>';
 }
 Screens.ingredients = {
+  /* 찾기 화면에서 재료를 누르면 그 재료 수정 창을 한 번 열어 줌 */
+  mount: function () {
+    var id = App.ui.openIngOnce;
+    if (!id) return;
+    App.ui.openIngOnce = null;
+    if (findIng(S(), id) && canEdit()) openIngSheet(id);
+  },
   render: function (r) {
     var st = S(), c = r.ctx;
     App.title = '재료 관리';
@@ -5534,6 +5674,9 @@ var Actions = {
     go(href('demo', findMenu(Data.demo, 'demo-roskatsu') ? 'menu/demo-roskatsu' : 'home'));
   },
   'start-my': function () { store.set(LS.onboarded, '1'); go('#/my/home'); },
+  'gs-open-ing': function (el) { App.ui.openIngOnce = el.dataset.id; go(el.getAttribute('href')); },
+  'gs-more-menus': function (el) { App.ui.menuQuery = el.dataset.q || ''; go(href(ctx(), 'menus')); },
+  'gs-clear': function () { App.ui.searchQuery = ''; var el = $('#gs-input'); if (el) { el.value = ''; el.focus(); } refreshSearch(); },
   'kakao-login': function () { startLogin(); },
   'login-retry': function () { App.providerStatus = null; render(); },
   'account-retry': function () { if (Account.uid) loadAccount(Account.uid); },
@@ -5803,6 +5946,7 @@ var Inputs = {
     var sm = $('#fee-summary'); if (sm) sm.textContent = feeSummaryText(S());
   },
   'menu-search': function (el) { App.ui.menuQuery = el.value.slice(0, 40); refreshMenuList(); },
+  'global-search': function (el) { App.ui.searchQuery = el.value.slice(0, 40); refreshSearch(); },
   'bulk-price': function (el) {
     var b = bulkState(ctx()), raw = el.value.trim(), n = C.num(raw);
     b.vals[el.dataset.id] = el.value;
@@ -5922,7 +6066,8 @@ var Changes = {
 var Submits = {
   'save-menu': saveMenu, 'line-confirm': submitLine, 'ing-save': saveIngredient, 'quote-save': saveQuote,
   'price-save': savePrice, 'target-save': saveTarget, 'store-setup': saveStoreSetup, 'common-save': saveCommon,
-  'option-save': saveOption, 'set-save': saveSet, 'join-store': joinStore, 'store-create': createStoreSubmit, 'withdraw': withdrawSubmit
+  'option-save': saveOption, 'set-save': saveSet, 'join-store': joinStore, 'store-create': createStoreSubmit, 'withdraw': withdrawSubmit,
+  'global-search': globalSearchSubmit
 };
 function confirmLeave(target) {
   confirmSheet({

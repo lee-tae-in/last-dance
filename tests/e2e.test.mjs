@@ -888,6 +888,61 @@ try {
     return !!(m.compareDocumentPosition(tk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), true);
   check('분식 예시 한 달 예상 이익이 플러스', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익 약 [1-9]/);
+
+  section('A17. 맨 위 돋보기: 기능·메뉴·재료 찾아서 바로 가기');
+  const gsSearch = async (text) => {
+    await page.fill('#gs-input', text);
+    return page.$$eval('#gs-results .gs-item .li-title', els => els.map(e => e.textContent.trim()));
+  };
+  check('홈 맨 위에 돋보기', await page.isVisible('#search-btn'), true);
+  await page.click('#search-btn');
+  await page.waitForFunction(() => location.hash === '#/demo/search');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'gs-input');
+  check('찾기 화면: 글자 칸에 바로 입력', true, true);
+  check('아무것도 안 적으면 모든 기능 목록', (await page.$$eval('#gs-results [data-gs="feat"]', els => els.length)) >= 15, true);
+  check('평소 말로 찾기: 카드 → 수수료·부가세', await gsSearch('카드'), ['수수료·부가세']);
+  check('평소 말로 찾기: 배민 수수료 → 수수료·부가세', await gsSearch('배민 수수료'), ['수수료·부가세']);
+  check('평소 말로 찾기: 본전 → 손익분기점', (await gsSearch('본전'))[0], '손익분기점');
+  check('평소 말로 찾기: 엑셀 → 내보내기·공유', (await gsSearch('엑셀'))[0], '내보내기·공유');
+  check('메뉴·재료 이름으로 찾기: 김밥', await gsSearch('김밥'), ['김밥', '김밥김', '김밥 단무지', '김밥 햄']);
+  check('예시 가게에는 직원 초대 없음', await gsSearch('직원'), []);
+  await gsSearch('없는말없는말');
+  await expectText(page, '#gs-empty', /‘없는말없는말’에 맞는 기능·메뉴·재료가 없어요/, '결과 없음 안내');
+  await page.click('[data-act="gs-clear"]');
+  check('모든 기능 보기 → 칸 비우고 목록', [await page.inputValue('#gs-input'), (await page.$$eval('#gs-results [data-gs="feat"]', els => els.length)) >= 15], ['', true]);
+  await gsSearch('수수료');
+  await page.click('#gs-results [data-key="fees"]');
+  await page.waitForFunction(() => location.hash === '#/demo/settings#fees-h' && document.activeElement && document.activeElement.id === 'fees-h');
+  check('기능 결과 → 설정의 수수료 칸으로 바로', true, true);
+  check('다른 화면 맨 위에도 돋보기', await page.isVisible('#search-btn'), true);
+  await page.click('#search-btn');
+  await page.waitForFunction(() => location.hash === '#/demo/search');
+  check('다시 열면 찾던 말이 남아 있음', await page.inputValue('#gs-input'), '수수료');
+  check('뒤로 → 찾기를 연 화면(설정)으로', await page.getAttribute('.topbar a[aria-label="뒤로"]', 'href'), '#/demo/settings#fees-h');
+  await page.fill('#gs-input', '김밥');
+  await page.press('#gs-input', 'Enter');
+  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-gimbap');
+  check('엔터 → 첫 결과(김밥 메뉴)로', true, true);
+  await page.click('#search-btn');
+  await gsSearch('계란');
+  await page.click('#gs-results [data-act="gs-open-ing"]');
+  await page.waitForSelector('#ing-form');
+  check('재료 결과 → 재료 관리에서 그 재료 수정 창', [await page.evaluate(() => location.hash), await page.inputValue('#ing-form [name="name"]')], ['#/demo/ingredients#ingrow-dx-egg', '계란']);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  await page.goBack();
+  await page.waitForFunction(() => location.hash === '#/demo/search');
+  check('브라우저 뒤로 → 찾기 결과 그대로', await page.inputValue('#gs-input'), '계란');
+  check('재료 결과에 구매처 가격 비교 링크', await page.locator('#gs-results a[href="#/demo/vendor/dx-egg"]').count(), 1);
+  await page.setViewportSize({ width: 360, height: 740 });
+  const gsOverflow = [];
+  for (const h of ['#/demo/search', '#/demo/home', '#/demo/menu/demo-gimbap', '#/demo/ingredients']) {
+    await nav(page, h);
+    const w = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth, tb: (() => { const b = document.querySelector('.topbar'); return b ? b.scrollWidth <= b.clientWidth + 1 : true; })() }));
+    if (w.sw > w.cw || !w.tb) gsOverflow.push(h);
+  }
+  check('360px: 돋보기를 넣어도 맨 위 줄·화면 넘침 없음', gsOverflow, []);
+  await page.setViewportSize({ width: 390, height: 844 });
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
@@ -1416,6 +1471,11 @@ try {
   await expectText(p5, '#starter-note', /예시로 넣은 메뉴 4개[\s\S]*다른 가게 평균에 들어가지 않아요/, '예시 안내와 집계 제외 안내');
   check('카페 홈 큰 카드', await p5.$$eval('#home-grid .hc-title', els => els.map(e => e.textContent)), ['메뉴 원가', '손익분기점', '재료 관리', '직접 만든 재료']);
   check('내 가게 더보기에는 직원 초대 포함', await p5.locator('#home-more [data-more="team"]').count(), 1);
+  await p5.click('#search-btn');
+  await p5.fill('#gs-input', '알바');
+  check('내 가게 찾기: 알바 → 직원 초대', await p5.$$eval('#gs-results .gs-item .li-title', els => els.map(e => e.textContent.trim())), ['직원 초대·여러 가게']);
+  await p5.goBack();
+  await p5.waitForFunction(() => location.hash === '#/my/home');
   await waitSaved(p5);
   const cafeDb = async () => (await sim.admin(`select app_state from public.stores where owner_id = $1`, [U5]))[0].app_state;
   let st5 = await cafeDb();
