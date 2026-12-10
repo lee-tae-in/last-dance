@@ -123,6 +123,7 @@ const be = C.breakEven(3000000, 5000, 25);
 check('월 필요 그릇 수', be.monthly, 600);
 check('하루 필요 그릇 수', be.daily, 24);
 check('금액 표시', C.fmtManwon(3000000), '300만 원');
+check('금액 표시: 만 원 아래 자리가 있으면 원을 붙여 씀', [C.fmtManwon(2732500), C.fmtManwon(-472500), C.fmtManwon(150002500)], ['273만 2,500원', '−47만 2,500원', '1억 5,000만 2,500원']);
 check('남는 금액 0 이하 → 계산 불가 사유', C.breakEven(3000000, -100, 25).reason, 'margin');
 check('영업일수 32 → 오류', C.breakEven(3000000, 5000, 32).reason, 'days');
 check('영업일수 0 → 오류', C.breakEven(3000000, 5000, 0).reason, 'days');

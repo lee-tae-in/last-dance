@@ -337,7 +337,7 @@ try {
   await page.selectOption('#bep-menu', 'demo-roskatsu');
   await expectText(page, '#bep-monthly', '600그릇', '한 달 600그릇');
   await expectText(page, '#bep-daily', '24그릇', '하루 24그릇');
-  check('결과 기준 표시', await textOf(page, '#bep-result .badge-info'), '입력한 재료비와 고정비 기준');
+  check('결과 기준 표시: 어떤 메뉴 기준인지 + 입력한 값 기준', [await textOf(page, '#bep-basis'), await textOf(page, '#bep-result .badge-same')], ['로스카츠 기준', '입력한 재료비와 고정비 기준']);
   await page.fill('#days-input', '32');
   await expectText(page, '#bep-result', /1~31일 사이로 적으면 계산해요/, '영업일 32 → 오류 안내');
   check('입력 칸 오류 메시지', await textOf(page, '#err-days-input'), '영업일수는 1~31 사이의 정수로 적어 주세요');
@@ -920,7 +920,7 @@ try {
   check('평소 말로 찾기: 본전 → 손익분기점', (await gsSearch('본전'))[0], '손익분기점');
   check('평소 말로 찾기: 엑셀 → 내보내기·공유', (await gsSearch('엑셀'))[0], '내보내기·공유');
   check('메뉴·재료 이름으로 찾기: 김밥', await gsSearch('김밥'), ['김밥', '김밥김', '김밥 단무지', '김밥 햄']);
-  check('예시 가게에는 직원 초대 없음', await gsSearch('직원'), []);
+  check('예시 가게에서 직원 찾으면 ‘내 가게에서’ 쓰는 기능이라고 안내', await gsSearch('직원'), ['직원 초대·여러 가게 (내 가게에서)']);
   check('엉뚱한 결과 섞이지 않음: 메뉴 추가 → 새 메뉴 추가만', await gsSearch('메뉴 추가'), ['새 메뉴 추가']);
   check('목표 → 목표 원가율 바꾸기', await gsSearch('목표'), ['목표 원가율 바꾸기']);
   check('목표 원가율 → 목표 원가율 바꾸기만', await gsSearch('목표 원가율'), ['목표 원가율 바꾸기']);
@@ -1164,6 +1164,45 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => !document.querySelector('.sheet'));
   await page.evaluate(() => localStorage.setItem('lw.menuMore', '1'));
+
+  section('A21. 다섯 번째 점검: 손익분기 기준·판매량 비율·한 줄 결과·찾기·금액 표기');
+  await page.evaluate(() => { localStorage.removeItem('lw.demo.v1'); });
+  await switchDemo('katsu', '양식·카츠');
+  await reopen('#/demo/home');
+  check('홈 손익분기점에 기준 메뉴', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /^하루 36그릇이면 본전\(로스카츠 기준\) · 한 달 예상 이익 약 −47만 원$/);
+  await reopen('#/demo/share');
+  check('공유 글에도 기준 메뉴', await page.inputValue('#share-text'), /손익분기점\(로스카츠 기준\): 하루 목표 36그릇 · 한 달 본전 1,060그릇/);
+  await reopen('#/demo/print');
+  check('인쇄에도 기준 메뉴', await textOf(page, '#main'), /손익분기점\(로스카츠 기준\) 하루 목표 36그릇/);
+  await reopen('#/demo/bep');
+  check('손익 화면 배지에 기준', await textOf(page, '#bep-basis'), '로스카츠 기준');
+  check('금액 표기: 273만 2,500원 (원은 붙여 씀)', await textOf(page, '#pf-material'), '2,732,500원');
+  check('큰 글씨 금액도 붙여 씀', await textOf(page, '.tile:has(#pf-material) .tile-money'), '273만 2,500원');
+  await page.getByRole('button', { name: '적어 둔 판매량 비율대로 계산하기' }).click();
+  await expectText(page, '#bep-basis', '판매량 비율 기준', '판매량 비율대로 계산');
+  check('판매량 비율: 평균 4,286원 · 하루 30 · 월 871', [await textOf(page, '#bep-margin-value'), await textOf(page, '#bep-daily'), await textOf(page, '#bep-monthly')], ['4,286원', '30그릇', '871그릇']);
+  check('메뉴별 비율 (월 250·240·150·120그릇)', await textOf(page, 'section[aria-labelledby="basis-h"]'), /로스카츠[\s\S]*32\.9%[\s\S]*미니 우동[\s\S]*15\.8%/);
+  await reopen('#/demo/home');
+  check('홈도 판매량 비율 기준', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /^하루 30그릇이면 본전\(판매량 비율 기준\)/);
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.menus.find(m => m.id === 'demo-udon').monthlySales = null; });
+  await reopen('#/demo/bep');
+  check('판매량 없는 메뉴는 빠졌다고 안내', await textOf(page, '#bep-sales-skip'), '판매량을 안 적은 메뉴(미니 우동)는 빠져 있어요.');
+  await page.getByRole('button', { name: '대표 메뉴 하나로 계산하기' }).click();
+  await expectText(page, '#bep-basis', '로스카츠 기준', '대표 메뉴로 되돌리기');
+
+  await page.evaluate(() => { window.__LW_DEBUG__.App.ui.drafts = {}; });
+  await reopen('#/demo/menu/new');
+  check('아래 한 줄: 판매가 전', await textOf(page, '#draft-bar-text'), '판매가를 적으면 원가율이 나와요');
+  await page.fill('#mf-price', '5000');
+  await expectText(page, '#draft-bar-text', '한 그릇 재료비를 적으면 원가율이 나와요', '판매가만 적음');
+  check('미리 보는 결과에 같은 안내가 두 번 나오지 않음', (await textOf(page, '#draft-summary')).split('재료비를 입력하면 계산해요').length - 1, 1);
+  await page.fill('#mf-quick', '950');
+  await expectText(page, '#draft-bar-text', '원가율 19% · 남는 금액 4,050원', '재료비까지 적으면 한 줄 결과');
+  check('한 줄 결과는 맨 위에서도 화면 아래에 보임', await page.evaluate(() => { scrollTo(0, 0); const r = document.getElementById('draft-bar').getBoundingClientRect(); return r.bottom <= innerHeight + 1 && r.top < innerHeight; }), true);
+
+  await reopen('#/demo/search');
+  check('찾기: 구매가 → 재료 관리', (await gsSearch('구매가'))[0], '재료 관리');
+  check('찾기(예시): 초대 코드 → 내 가게에서 쓰는 직원 초대', (await gsSearch('초대 코드'))[0], /직원 초대/);
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
