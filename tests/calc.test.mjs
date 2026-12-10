@@ -127,7 +127,7 @@ check('남는 금액 0 이하 → 계산 불가 사유', C.breakEven(3000000, -1
 check('영업일수 32 → 오류', C.breakEven(3000000, 5000, 32).reason, 'days');
 check('영업일수 0 → 오류', C.breakEven(3000000, 5000, 0).reason, 'days');
 const tricky = C.breakEven(1000000, 3000, 30);
-check('하루 11.11→12그릇 올림, 한 달 = 12 × 30 = 360', [tricky.daily, tricky.monthly], [12, 360]);
+check('하루 11.11→12그릇 올림, 한 달 본전 333.3→334 (하루 목표 × 30 = 360은 따로)', [tricky.daily, tricky.monthly, tricky.dailyTotal], [12, 334, 360]);
 check('각각 계산 후 올림: 하루 11.11→12', tricky.daily, 12);
 
 /* 5. 여러 메뉴 손익분기 */
@@ -139,7 +139,7 @@ const wm = C.weightedMargin([{ margin: 5000, ratio: 6 }, { margin: 3000, ratio: 
 check('평균 남는 금액 5,000×0.6 + 3,000×0.4', wm.margin, 4200);
 check('비율 60:40도 같은 결과', C.weightedMargin([{ margin: 5000, ratio: 60 }, { margin: 3000, ratio: 40 }]).margin, 4200);
 const be2 = C.breakEven(3000000, wm.margin, 25);
-check('하루 28.57 → 29, 한 달 29 × 25 = 725', [be2.daily, be2.monthly], [29, 725]);
+check('하루 28.57 → 29, 한 달 본전 714.3 → 715, 하루 목표 × 25 = 725', [be2.daily, be2.monthly, be2.dailyTotal], [29, 715, 725]);
 check('하루 28.57 → 29', be2.daily, 29);
 
 /* 6. 추천 판매가 */
@@ -298,6 +298,33 @@ check('재료 단가: 1000kg에 12,000원 → g 대신 kg', C.ingSanity({ price:
 check('재료 단가: 등심 1kg 12,000원은 정상', C.ingSanity(deungsim), null);
 check('직접 만든 재료는 건너뜀', C.ingSanity({ made: true, price: 1, packSize: 1000, packUnit: 'kg' }), null);
 check('개수: 1개 0.3원 → 확인', C.ingSanity({ price: 9, packSize: 30, packUnit: '개' }).kind, 'low');
+
+/* 13. 네 번째 점검 회귀 테스트 (검토 문서의 숫자) */
+section('13. 월 본전과 하루 목표를 따로 계산');
+const be3 = C.breakEven(3730000, 8050 / 3, 30); // 한 그릇당 남는 금액 약 2,683.33원 (반올림 전 값으로 계산)
+check('고정비 373만 원 ÷ 약 2,683.33원: 월 본전 1,391 · 하루 목표 47 · 47 × 30 = 1,410', [be3.monthly, be3.daily, be3.dailyTotal], [1391, 47, 1410]);
+
+section('14. 주재료비가 비어 있으면 원가율·남는 금액을 정하지 않음');
+const blank = C.menuCost({ name: '김밥', price: 5000, costMode: 'quick', quickCost: '' }, new Map());
+check('총액만 적기 · 판매가만: 원가율·남는 금액 없음', [blank.ingEntered, blank.rate, blank.margin, blank.complete], [false, null, null, false]);
+const blankCm = C.menuCost({ name: '김밥', price: 5000, costMode: 'quick', quickCost: '' }, new Map(), [{ label: '기본 반찬·물티슈', amount: 150 }]);
+check('공통 비용 150원만 있어도 3%·4,850원으로 정하지 않음', [blankCm.common, blankCm.rate, blankCm.margin], [150, null, null]);
+check('입력 중인 메뉴에는 ‘원가율이 너무 낮아요’ 없음', C.sanityIssues(blankCm), []);
+const blankItems = C.menuCost({ name: '김밥', price: 5000, costMode: 'items', items: [] }, new Map(), [{ label: '기본 반찬·물티슈', amount: 150 }]);
+check('재료별로 적기 · 재료 없음: 원가율·남는 금액 없음', [blankItems.ingEntered, blankItems.rate, blankItems.margin], [false, null, null]);
+const filled = C.menuCost({ name: '김밥', price: 5000, costMode: 'quick', quickCost: 800 }, new Map(), [{ label: '기본 반찬·물티슈', amount: 150 }]);
+check('주재료비 800 + 공통 비용 150 → 950원 · 19% · 4,050원', [filled.cost, filled.rate, filled.margin, filled.complete], [950, 19, 4050, true]);
+check('실제로 낮은 원가율(2%)을 적으면 경고는 그대로', C.sanityIssues(C.menuCost({ name: 'x', price: 5000, costMode: 'quick', quickCost: 100 }, new Map())).map(x => x.kind), ['low']);
+check('메뉴 재료비를 안 적었으면 옵션 원가율도 없음', C.optionCost(blank, { name: '곱빼기', addPrice: 1000, costMode: 'quick', quickCost: 300 }, new Map()).rate, null);
+
+section('15. 남는 금액: 수수료 빼기 전·후');
+const kim = C.menuCost({ name: '김밥', price: 5000, costMode: 'quick', quickCost: 950 }, new Map());
+const ded = C.salesDeduct(5000, { cardRate: 2, deliveryShare: 0, deliveryRate: 0, vatIncluded: false });
+check('재료비를 빼면 4,050원 · 카드 수수료 2%까지 빼면 3,950원', [kim.margin, kim.margin - ded.total], [4050, 3950]);
+const pf100 = C.monthlyProfit([{ complete: true, price: 5000, cost: 950, deduct: ded.total, monthly: 100 }], 0);
+check('월 100그릇이면 고정비 빼기 전 395,000원', pf100.gross, 395000);
+const pfPart = C.monthlyProfit([{ complete: true, price: 5000, cost: 950, monthly: 100 }, { complete: true, price: 4000, cost: 1500, monthly: null }, { complete: true, price: 4000, cost: 1500, monthly: null }, { complete: false, monthly: null }], 0);
+check('일부 메뉴만 판매량: 405,000원은 그대로 · 빠진 메뉴 따로', [pfPart.profit, pfPart.included.length, pfPart.noSales.length, pfPart.incomplete.length], [405000, 1, 2, 1]);
 
 console.log(`\n결과: 통과 ${pass} / 실패 ${fail}`);
 process.exit(fail ? 1 : 0);

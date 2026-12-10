@@ -232,7 +232,8 @@ try {
 
   await nav(page, '#/demo/bep');
   await expectText(page, '#bep-daily', '36그릇', '(시연 기본값) 구매처 바꾸기 전 하루 36그릇');
-  await expectText(page, '#bep-monthly', '1,080그릇', '(시연 기본값) 한 달 = 하루 36 × 30 = 1,080그릇');
+  await expectText(page, '#bep-monthly', '1,060그릇', '(시연 기본값) 한 달 본전 = 올림(고정비 ÷ 남는 금액) = 1,060그릇');
+  await expectText(page, '#bep-daily-total', '30일 모두 채우면 1,080그릇', '하루 목표 36 × 30 = 1,080그릇은 따로 표시');
 
   section('A6. 구매처 가격 비교: 등심');
   await nav(page, '#/demo/menu/demo-roskatsu');
@@ -276,6 +277,8 @@ try {
   await expectText(page, '#bep-daily', '33그릇', '적용 후 손익분기점 하루 33그릇');
 
   section('A7. 판매량 일부만 있을 때·비쌀 때·판매량 없을 때');
+  /* 예시의 물냉면은 판매량(월 150그릇)이 있어서, 여기부터는 ‘판매량을 아직 안 적은 메뉴’로 바꿔 확인 */
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.menus.find(m => m.id === 'demo-naengmyeon').monthlySales = null; });
   async function addQuote(ingId, vendor, size, count, price) {
     await nav(page, '#/demo/vendor/' + ingId);
     await page.getByRole('button', { name: '가격 기록하기' }).click();
@@ -294,7 +297,7 @@ try {
   await addQuote('d-noodle', '식봄', 2, 1, 5000);
   await expectText(page, '#v-saving', '판매량 입력 필요', '판매량 모르면 ‘판매량 입력 필요’');
   await page.locator('#quote-preview [data-act="goto-sales"]').click();
-  await page.waitForFunction(() => location.hash === '#/demo/menu/demo-naengmyeon');
+  await page.waitForFunction(() => location.hash.indexOf('#/demo/menu/demo-naengmyeon') === 0);
   await expectEval(page, () => document.activeElement && document.activeElement.id, null, 'sales-input', '판매량 칸으로 바로 이동');
   await page.fill('#sales-input', '300');
   await expectText(page, '#sales-result', '월 300그릇', '월 판매량 입력');
@@ -349,7 +352,7 @@ try {
   await page.fill('#ratio-text', '6:4');
   await page.getByRole('button', { name: '적용', exact: true }).click();
   await expectText(page, '#bep-margin-value', '4,200원', '6:4 → 평균 남는 금액 4,200원');
-  await expectText(page, '#bep-monthly', '725그릇', '한 달 = 하루 29 × 25 = 725그릇');
+  await expectText(page, '#bep-monthly', '715그릇', '한 달 본전 = 올림(714.3) = 715그릇 (하루 29 × 25 = 725는 따로)');
   await expectText(page, '#bep-daily', '29그릇', '하루 29그릇');
   check('비율 합으로 나눈 비중 60%', await textOf(page, '#share-demo-roskatsu'), '60%');
   await page.reload();
@@ -403,7 +406,7 @@ try {
   await expectText(page, '#home-alerts', /확인할 메뉴 \d+개/, '확인할 메뉴 카드');
   check('목표를 넘은 로스카츠가 보임', await textOf(page, '#home-alerts'), /로스카츠[\s\S]*목표 초과[\s\S]*원가율 56%/);
   check('메뉴 원가 카드에는 메뉴 수만 (확인할 메뉴는 위 알림에만)', await textOf(page, '.home-card:has-text("메뉴 원가") .hc-sub'), '메뉴 4개');
-  check('손익분기점 카드에 한 달 예상 이익', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익/);
+  check('손익분기점 카드에 한 달 예상 이익', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /· 한 달 예상 이익 약 −[\d,]+만 원$/);  // 예시는 메뉴 4개 판매량·고정비를 모두 적어 범위 표시 없음
   await page.locator('#home-alerts a', { hasText: '로스카츠' }).click();
   await page.waitForFunction(() => location.hash === '#/demo/menu/demo-roskatsu');
   check('누르면 그 메뉴로 이동', true, true);
@@ -431,6 +434,12 @@ try {
 
   section('A12-4. 한 달 예상 이익');
   await nav(page, '#/demo/bep');
+  check('예시(판매량·고정비 모두 있음): 범위 표시 없음', await page.locator('#profit-scope').count(), 0);
+  check('예시: 가게 전체 한 달 예상 이익 문장', await textOf(page, '#profit-sentence'), /^한 달에 약 [\d,]+만 원 (남아요|모자라요)$/);
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.menus.find(m => m.id === 'demo-naengmyeon').monthlySales = null; });
+  await nav(page, '#/demo/home');
+  check('물냉면 판매량을 비우면 홈에 범위', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /입력한 메뉴 기준 한 달 이익 약 −[\d,]+만 원 \(판매량 입력 3\/4개\)$/);
+  await nav(page, '#/demo/bep');
   const expProfit = () => page.evaluate(() => {
     const st = window.__LW_DEBUG__.Data.demo, C = window.CostCalc, map = C.indexById(st.ingredients);
     let g = 0;
@@ -439,11 +448,13 @@ try {
   });
   const fmtSigned = n => (n < 0 ? '−' : '') + Math.round(Math.abs(n)).toLocaleString('ko-KR') + '원';
   const p0 = await expProfit();
-  await expectText(page, '#pf-profit', fmtSigned(p0), '예상 이익 = Σ(남는 금액 × 월 판매량) − 고정비');
+  await expectText(page, '#pf-profit', fmtSigned(p0) + ' · 판매량 입력 3/4개', '예상 이익 = Σ(남는 금액 × 월 판매량) − 고정비 · 범위 표시');
+  check('일부 메뉴만 들어간 이익은 이름에 범위', await textOf(page, '#profit-sentence'), /^입력한 메뉴에서 한 달에 약 [\d,]+만 원 모자라요$/);
+  check('금액 옆에 판매량 입력 3/4개', await textOf(page, '#profit-scope'), /^판매량 입력 3\/4개/);
   await expectText(page, '#pf-fixed', '3,730,000원', '고정비 합계');
   check('판매량 안 적은 물냉면은 빠졌다고 안내', await textOf(page, '#profit-result'), /판매량을 안 적은 메뉴는 빠져 있어요: 물냉면/);
   await page.fill('#fc-fc-rent', '0');
-  await expectText(page, '#pf-profit', fmtSigned(p0 + 1200000), '고정비를 바꾸면 바로 다시 계산');
+  await expectText(page, '#pf-profit', fmtSigned(p0 + 1200000) + ' · 판매량 입력 3/4개', '고정비를 바꾸면 바로 다시 계산');
   await expectText(page, '#pf-fixed', '2,530,000원', '고정비 합계도 다시 계산');
 
   section('A12-5. 메뉴 복사해서 새로 만들기');
@@ -525,6 +536,7 @@ try {
   check('되돌리기 → 12,000원', await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(x => x.id === 'd-loin').price), 12000);
 
   section('A12-8. 효자 메뉴 (한 달에 벌어 주는 돈)');
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.menus.find(m => m.id === 'demo-naengmyeon').monthlySales = null; });
   await nav(page, '#/demo/compare');
   await expectText(page, '#ch-earn', '한 달에 벌어 주는 돈', '효자 메뉴 칸');
   const earnNames = await page.$$eval('#earners .bar-name', els => els.map(e => e.textContent));
@@ -536,7 +548,7 @@ try {
 
   section('A12-9. 카카오톡 공유 · 엑셀 내려받기');
   await nav(page, '#/demo/share');
-  check('보낼 글 미리 보기', await page.inputValue('#share-text'), /\[예시 돈카츠집\] 메뉴 원가표[\s\S]*• 로스카츠: 판매가 8,000원 · 재료비 4,480원 · 원가율 56% · 남는 금액 3,520원/);
+  check('보낼 글 미리 보기', await page.inputValue('#share-text'), /\[예시 돈카츠집\] 메뉴 원가표[\s\S]*• 로스카츠: 판매가 8,000원 · 재료비 4,480원 · 원가율 56% · 재료비 빼고 남는 금액 3,520원/);
   await page.evaluate(() => { window.__shared = null; navigator.share = d => { window.__shared = d; return Promise.resolve(); }; });
   await page.getByRole('button', { name: '원가표 보내기' }).click();
   check('휴대폰: 공유 창(카카오톡 고르기)으로 글 보냄', await page.evaluate(() => window.__shared && window.__shared.text), /로스카츠: 판매가 8,000원/);
@@ -665,7 +677,7 @@ try {
   await page.fill('#op-price', '2000');
   await page.locator('label:has(input[name="opMode"][value="quick"])').click();
   await page.fill('#op-quick-input', '600');
-  await expectText(page, '#op-rate', '원가율 ' + udon.rate + ' · 남는 금액 ' + Math.round(udon.price + 2000 - udon.cost - 600).toLocaleString('ko-KR') + '원', '옵션 미리 보기: (재료비 + 600) ÷ (판매가 + 2,000)');
+  await expectText(page, '#op-rate', '원가율 ' + udon.rate + ' · 재료비 빼고 남는 금액 ' + Math.round(udon.price + 2000 - udon.cost - 600).toLocaleString('ko-KR') + '원', '옵션 미리 보기: (재료비 + 600) ÷ (판매가 + 2,000)');
   await page.click('#opt-form button[type="submit"]');
   await toastHas(page, /‘곱빼기’ 옵션을 추가했어요/, '옵션 추가 안내');
   await expectText(page, '#opt-list', new RegExp('곱빼기 \\+2,000원[\\s\\S]*' + udon.rate.replace('.', '\\.')), '옵션 목록에 원가율');
@@ -1035,6 +1047,123 @@ try {
   check('홈 업종 표시 높이 40px 이상', await page.evaluate(() => document.getElementById('ind-chip').getBoundingClientRect().height >= 40), true);
   await nav(page, '#/demo/settings');
   check('설정 이용약관·개인정보처리방침 높이 40px 이상', await page.evaluate(() => ['terms-link', 'privacy-link'].every(id => document.getElementById(id).getBoundingClientRect().height >= 40)), true);
+
+  section('A20. 네 번째 점검: 계산 범위·주재료비·손익분기·남는 금액·비교 기준·바로 가기');
+  const reopen = async hash => { await nav(page, '#/demo/search'); await nav(page, hash); };
+  await switchDemo('bunsik', '분식');
+  /* P1-4: 분식 예시 그대로 (고정비 3,730,000원, 한 그릇당 남는 금액 약 2,683.33원, 30일) */
+  await reopen('#/demo/bep');
+  check('월 본전 1,391 · 하루 목표 47 · 30일 채우면 1,410', [await textOf(page, '#bep-monthly'), await textOf(page, '#bep-daily'), await textOf(page, '#bep-daily-total')], ['1,391그릇', '47그릇', '30일 모두 채우면 1,410그릇']);
+  check('어떻게 계산했나요: 반올림 전 2,683.33원으로 1,390.06 → 1,391', await textOf(page, '#bep-result details'), /2,683\.33원 = 1,390\.06그릇 → 올려서 1,391그릇[\s\S]*47그릇 × 30일 = 1,410그릇/);
+  /* P1-6: 김밥 다른 가게 비교 */
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.prefs.showPeer = true; });
+  await reopen('#/demo/menu/demo-gimbap');
+  check('위 원가율은 공통 비용 포함 32.9%', await textOf(page, '#v-rate'), '32.9%');
+  check('비교 결론 옆에 기준: 공통 비용 제외 · 29.2% / 32.7% · 3.5%p', await textOf(page, '#cmp-basis'), /^공통 비용 제외 기준 · 내 김밥 29\.2% \/ 비교 평균 32\.7% · 3\.5%p 낮아요/);
+  check('예시 가게는 가상 비교 자료라고 표시', await textOf(page, '#cmp-body'), /시연용 가상 비교 자료/);
+
+  /* P0-1: 메뉴 4개 중 1개만 판매가 5,000 · 재료비 950 · 월 100, 고정비 비움 */
+  await page.evaluate(() => {
+    const st = window.__LW_DEBUG__.Data.demo, base = st.menus[0];
+    const mk = (id, name, sales) => Object.assign(JSON.parse(JSON.stringify(base)), { id, name, price: 5000, costMode: 'quick', quickCost: 950, items: [], options: [], salesMode: 'monthly', monthlySales: sales, dailySales: null });
+    st.menus = [mk('p1', '김밥', 100), mk('p2', '라면', null), mk('p3', '떡볶이', null), mk('p4', '순대', null)];
+    st.commonCosts = []; st.sets = []; st.bep = { mode: 'single', menuId: 'p1', mix: [] };
+    st.fixedCosts.forEach(f => { f.amount = null; });
+    st.fees = { cardRate: 0, deliveryShare: 0, deliveryRate: 0, vatIncluded: false };
+  });
+  await reopen('#/demo/home');
+  check('홈: 범위를 밝힌 이름 + 금액 옆 범위', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), '입력한 메뉴에서 남는 금액 약 41만 원 (판매량 입력 1/4개 · 고정비 미입력)');
+  await reopen('#/demo/bep');
+  check('손익: 405,000원 그대로 + 범위', [await textOf(page, '#pf-profit'), await textOf(page, '#profit-sentence'), await textOf(page, '#pf-fixed')], ['405,000원 · 판매량 입력 1/4개 · 고정비 미입력', '고정비 빼기 전, 입력한 메뉴에서 한 달에 약 41만 원 남아요', '아래 ‘한 달 고정비’에 적어 주세요']);
+  await reopen('#/demo/share');
+  check('공유 글: 앱을 안 열어도 범위가 보임', await page.inputValue('#share-text'), /입력한 메뉴에서 남는 금액: 405,000원 \(판매량 입력 1\/4개 · 고정비 미입력\)/);
+  await reopen('#/demo/print');
+  check('인쇄 원가표에도 같은 기준', await textOf(page, '#print-profit'), '입력한 메뉴에서 남는 금액 405,000원 (판매량 입력 1/4개 · 고정비 미입력)');
+  await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo; st.menus.forEach(m => { m.monthlySales = 100; }); st.fixedCosts[0].amount = 0; });
+  await reopen('#/demo/home');
+  check('판매량을 다 적고 고정비를 직접 0으로 적으면 정상 ‘한 달 예상 이익’', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), '한 달 예상 이익 약 162만 원');
+  await reopen('#/demo/bep');
+  check('범위 표시 없음', [await page.locator('#profit-scope').count(), await textOf(page, '#pf-profit')], [0, '1,620,000원']);
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.fixedCosts[0].amount = null; });
+  await reopen('#/demo/bep');
+  check('판매량은 다 적었지만 고정비 빈칸 → 고정비 빼기 전', await textOf(page, '#pf-profit'), '1,620,000원 · 판매량 입력 4/4개 · 고정비 미입력');
+
+  /* P1-5: 카드 수수료 2%, 배달 0%, 부가세 빼기 끔 */
+  await page.evaluate(() => { const st = window.__LW_DEBUG__.Data.demo; st.fees = { cardRate: 2, deliveryShare: 0, deliveryRate: 0, vatIncluded: false }; st.menus.forEach((m, i) => { m.monthlySales = i ? null : 100; }); });
+  await reopen('#/demo/menu/p1');
+  check('메뉴: 재료비를 빼면 4,050원', await textOf(page, '#v-margin'), '4,050원');
+  check('메뉴: 수수료까지 빼면 3,950원', await textOf(page, '#v-net'), /수수료·부가세까지 빼면 한 그릇에 3,950원 남아요/);
+  await reopen('#/demo/bep');
+  check('월 100그릇 → 수수료까지 뺀 고정비 빼기 전 395,000원', await textOf(page, '#pf-profit'), /^395,000원/);
+  await reopen('#/demo/compare');
+  check('메뉴 비교: 한 그릇 막대 제목 = 수수료 빼기 전', await textOf(page, '#ch-margin'), '한 그릇 재료비를 빼고 남는 금액 (원) · 수수료·부가세 빼기 전');
+  check('메뉴 비교: 월간 제목 = 수수료까지 뺀 금액', await textOf(page, '#ch-earn'), '한 달에 벌어 주는 돈 · 수수료·부가세까지 뺀 금액');
+  await reopen('#/demo/share');
+  check('공유 글: 재료비 뺀 금액과 수수료까지 뺀 금액', await page.inputValue('#share-text'), /김밥: .*재료비 빼고 남는 금액 4,050원 · 수수료·부가세까지 빼면 3,950원/);
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.fees = { cardRate: 0, deliveryShare: 0, deliveryRate: 0, vatIncluded: false }; });
+
+  /* P0-2: 새 메뉴에 판매가만 · 공통 비용 150원 */
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.commonCosts = [{ id: 'cc-side', label: '기본 반찬·물티슈', amount: 150, allMenus: true, except: [] }]; window.__LW_DEBUG__.App.ui.drafts = {}; });
+  await reopen('#/demo/menu/new');
+  await page.fill('#mf-name', '참치김밥');
+  await page.fill('#mf-price', '5000');
+  await expectText(page, '#draft-rate', '–', '판매가만: 원가율 –');
+  check('남는 금액 –, 공통 비용은 따로 ‘반영’, 낮은 원가율 경고 없음', [await textOf(page, '#draft-margin'), await textOf(page, '#cost-pending'), await page.locator('#draft-sanity').count()], ['–', '재료비를 입력하면 계산해요 · 공통 비용 150원 반영', 0]);
+  await page.selectOption('#mf-major', '분식');
+  await page.selectOption('#mf-minor', '김밥류');
+  await page.fill('#mf-quick', '800');
+  await expectText(page, '#draft-rate', '19%', '주재료비 800 + 공통 150 → 19%');
+  check('총원가 950 · 남는 금액 4,050', [await textOf(page, '#draft-summary .tile-value'), await textOf(page, '#draft-margin')], ['950원', '4,050원']);
+  await page.locator('form[data-submit="save-menu"] button[type="submit"]').first().click();
+  await page.waitForFunction(() => /^#\/demo\/menu\/(?!new)/.test(location.hash));
+  check('저장하고 다시 열어도 같음', [await textOf(page, '#v-cost'), await textOf(page, '#v-rate'), await textOf(page, '#v-margin')], ['950원', '19%', '4,050원']);
+
+  /* P2-7·P2-8: 두부 500g × 4팩 8,000원 → 6,000원, 한 접시 200g */
+  await page.evaluate(() => {
+    const st = window.__LW_DEBUG__.Data.demo;
+    st.commonCosts = [];
+    st.ingredients.push({ id: 't-tofu', name: '두부', packSize: 500, packUnit: 'g', packCount: 4, price: 8000, priceKind: 'actual', updatedAt: new Date().toISOString() });
+    st.menus.push(Object.assign(JSON.parse(JSON.stringify(st.menus[0])), { id: 't-jorim', name: '두부조림', price: 6000, costMode: 'items', quickCost: null, items: [{ ingId: 't-tofu', qty: 200, unit: 'g' }], monthlySales: null }));
+    localStorage.setItem('lw.menuMore', '0');
+  });
+  await addQuote('t-tofu', '쿠팡', 500, 4, 6000);
+  await expectText(page, '#v-saving', '판매량 입력 필요', '두부조림 판매량 모름');
+  check('메뉴 옆 ‘판매량 입력’', await textOf(page, '#quote-preview [data-act="goto-sales"]'), '판매량 입력');
+  await page.locator('#quote-preview [data-act="goto-sales"]').click();
+  await page.waitForFunction(() => location.hash.indexOf('#/demo/menu/t-jorim') === 0);
+  await expectEval(page, () => document.activeElement && document.activeElement.id, null, 'sales-input', '‘더 자세히 보기’를 펼치고 판매량 칸에 도착');
+  check('접혀 있던 ‘더 자세히 보기’가 펼쳐짐', await page.evaluate(() => document.getElementById('menu-more').open), true);
+  check('판매량 칸 설명: 절약액·메뉴별 월간 비교·월 예상 이익에 함께 쓰임', await textOf(page, '#sales-use'), /구매처를 바꿨을 때 한 달 절약액, 메뉴 비교의 ‘한 달에 벌어 주는 돈’, 한 달 예상 이익/);
+  check('돌아가기 버튼', await textOf(page, '#sales-back'), '구매처 가격 비교로 돌아가기');
+  await page.fill('#sales-input', '100');
+  await page.click('#sales-back');
+  await page.waitForFunction(() => location.hash === '#/demo/vendor/t-tofu');
+  await expectText(page, '#v-saving', '월 20,000원 절약', '돌아오면 같은 후보 가격으로 월 20,000원 절약 (접시당 200원 × 100)');
+  await page.evaluate(() => { window.__LW_DEBUG__.Data.demo.menus.find(m => m.id === 'p2').monthlySales = null; });
+  await reopen('#/demo/bep');
+  await page.locator('#profit-result [data-act="goto-sales"]').first().click();
+  await page.waitForFunction(() => location.hash.indexOf('#/demo/menu/') === 0);
+  check('손익에서 온 판매량 입력도 돌아가기 버튼', await textOf(page, '#sales-back'), '손익분기점·예상 이익으로 돌아가기');
+  await reopen('#/demo/menu/t-jorim');
+  check('재료 행에 ‘내 구매가 수정’ (구매처 비교와 따로)', await textOf(page, '.ing-row .ing-acts'), /내 구매가 수정[\s\S]*구매처 가격 비교 ›/);
+  check('읽어 주기용 이름에는 재료 이름', [await page.getByRole('button', { name: '두부 내 구매가 수정' }).count(), await page.getByRole('link', { name: '두부 구매처 가격 비교 ›' }).count()], [1, 1]);
+  check('누르는 높이 40px 이상', await page.$eval('.ing-row .ing-edit', e => e.getBoundingClientRect().height >= 40), true);
+  await page.click('.ing-row .ing-edit');
+  await expectText(page, '#ing-form .notice', /이 재료를 쓰는 메뉴 1개\(두부조림\)의 원가가 함께 바뀌어요/, '같은 재료를 쓰는 메뉴 안내 유지');
+  await page.fill('#if-price', '6000');
+  await page.locator('#ing-form button[type="submit"]').click();
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('저장 후 같은 메뉴에서 재료비 갱신 (8,000 → 6,000원: 800 → 600원)', [await page.evaluate(() => location.hash), await textOf(page, '#v-cost')], ['#/demo/menu/t-jorim', '600원']);
+
+  /* P2-10: 엑셀 범위 안내 · 그대로 다시 불러오기 */
+  await reopen('#/demo/share');
+  check('내려받기 옆에 다시 불러올 수 있는 범위', await textOf(page, '#xlsx-scope'), /다시 불러올 수 있는 건 ‘재료’ 시트뿐이에요/);
+  const [dl2] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: '엑셀 파일 내려받기' }).click()]);
+  await page.setInputFiles('#import-file', { name: '그대로.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: readFileSync(await dl2.path()) });
+  await expectText(page, '#import-summary', /^새 재료 0개 · 바뀌는 재료 0개 · 그대로 \d+개/, '내려받은 파일 그대로 → 새 0 · 바뀜 0 · 그대로');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  await page.evaluate(() => localStorage.setItem('lw.menuMore', '1'));
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
@@ -1198,6 +1327,15 @@ try {
   check('돌아올 주소 = GitHub Pages 하위 경로', oauth.redirectTo, BASE);
   check('로그인 후 ?code 지우고 내 가게 홈으로', new URL(p1.url()).search + new URL(p1.url()).hash, '#/my/home');
   await expectText(p1, '#main h1', '가게 이름이 무엇인가요?', '내 가게 등록: 가게 이름부터');
+  check('제목 가까이 직원 길: ‘초대 코드 입력’', await textOf(p1, '#join-jump-row'), '직원으로 초대받으셨나요? 초대 코드 입력');
+  await p1.click('#join-jump');
+  await expectEval(p1, () => document.activeElement && document.activeElement.id, null, 'join-code', '누르면 초대 코드 칸으로');
+  await nav(p1, '#/my/menu/new');
+  check('가게 등록 전 새 메뉴: 어디에 저장되는지 미리 안내', await textOf(p1, '#unnamed-store-note'), /이 카카오 계정의 내 가게\(이름 미정\)에 바로 저장돼요[\s\S]*먼저 초대 코드를 입력/);
+  await nav(p1, '#/my/ingredients');
+  check('가게 등록 전 재료 관리에도 같은 안내', await p1.locator('#unnamed-store-note').count(), 1);
+  await nav(p1, '#/my/home');
+  await expectText(p1, '#main h1', '가게 이름이 무엇인가요?', '홈으로 돌아오면 다시 가게 이름부터');
   await p1.getByRole('button', { name: '다음' }).click();
   check('가게 이름 비우고 다음 → 오류', await textOf(p1, '#e-storeName'), '가게 이름을 적어 주세요');
   await p1.fill('#setup-name', '우리 돈카츠');
@@ -1480,6 +1618,7 @@ try {
   await p1.setViewportSize({ width: 390, height: 844 });
   await p4.reload();
   await expectText(p4, '#viewer-banner', /보기만 할 수 있는 가게예요/, '보기만 직원: 안내 띠');
+  check('보기만 직원에게는 ‘내 구매가 수정’ 없음', await p4.locator('.ing-edit').count(), 0);
   await p4.fill('#sales-input', '999');
   await toastHas(p4, /보기만 할 수 있는 가게예요/, '고치려 하면 안내');
   await expectEval(p4, () => document.querySelector('#sales-input').value, null, '310', '화면 값도 원래대로');
