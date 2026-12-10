@@ -878,15 +878,18 @@ try {
   await nav(page, '#/demo/menu/demo-gimbap#sales-h');
   check('한 달 판매량으로 바로 가는 링크면 펼쳐서 보여 줌', [await page.evaluate(() => document.getElementById('menu-more').open), await page.isVisible('#sales-input')], [true, true]);
   await nav(page, '#/demo/home');
-  check('예시 안내는 한 줄로', await textOf(page, '#demo-banner'), /예시 가게예요\. 바꿔도 이 기기에만 저장돼요\./);
-  check('홈 첫 화면에 큰 카드 2개가 다 보임', await page.evaluate(() => {
+  check('홈은 노란 안내 대신 가게 이름 옆 버튼 + 한 줄 표시', [await page.locator('#main .mode-banner').count(), await page.isVisible('#home-start-my'), /이 기기에만 저장/.test(await textOf(page, '#main > div:first-child p'))], [0, true, true]);
+  check('홈 첫 화면에 큰 카드 4개가 다 보임', await page.evaluate(() => {
     const cards = document.querySelectorAll('#home-grid .home-card');
-    return cards.length >= 2 && cards[1].getBoundingClientRect().bottom <= innerHeight;
+    return cards.length === 4 && cards[3].getBoundingClientRect().bottom <= innerHeight;
   }), true);
   check('더보기가 계절 팁보다 위', await page.evaluate(() => {
     const m = document.getElementById('home-more'), tk = document.querySelector('.ticker');
     return !!(m.compareDocumentPosition(tk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }), true);
+  await nav(page, '#/demo/menu/demo-gimbap');
+  check('다른 화면의 예시 안내는 한 줄', await textOf(page, '#demo-banner'), /예시 가게예요\. 바꿔도 이 기기에만 저장돼요\./);
+  await nav(page, '#/demo/home');
   check('분식 예시 한 달 예상 이익이 플러스', await textOf(page, '.home-card:has-text("손익분기점") .hc-sub'), /한 달 예상 이익 약 [1-9]/);
 
   section('A17. 맨 위 돋보기: 기능·메뉴·재료 찾아서 바로 가기');
@@ -906,6 +909,13 @@ try {
   check('평소 말로 찾기: 엑셀 → 내보내기·공유', (await gsSearch('엑셀'))[0], '내보내기·공유');
   check('메뉴·재료 이름으로 찾기: 김밥', await gsSearch('김밥'), ['김밥', '김밥김', '김밥 단무지', '김밥 햄']);
   check('예시 가게에는 직원 초대 없음', await gsSearch('직원'), []);
+  check('엉뚱한 결과 섞이지 않음: 메뉴 추가 → 새 메뉴 추가만', await gsSearch('메뉴 추가'), ['새 메뉴 추가']);
+  check('목표 → 목표 원가율 바꾸기', await gsSearch('목표'), ['목표 원가율 바꾸기']);
+  check('목표 원가율 → 목표 원가율 바꾸기만', await gsSearch('목표 원가율'), ['목표 원가율 바꾸기']);
+  check('도움말·사용법 → 도움말', [await gsSearch('도움말'), await gsSearch('사용법')], [['도움말'], ['도움말']]);
+  check('예시 가게에서 로그인 → 내 가게 시작하기', await gsSearch('로그인'), ['내 가게 시작하기 (카카오 로그인)']);
+  check('같은 것 다른 이름: 달걀 → 계란, 떡뽁이 → 떡볶이', [await gsSearch('달걀'), (await gsSearch('떡뽁이'))[0]], [['계란'], '떡볶이']);
+  check('판매가 → 메뉴 원가', (await gsSearch('판매가'))[0], '메뉴 원가');
   await gsSearch('없는말없는말');
   await expectText(page, '#gs-empty', /‘없는말없는말’에 맞는 기능·메뉴·재료가 없어요/, '결과 없음 안내');
   await page.click('[data-act="gs-clear"]');
@@ -943,6 +953,34 @@ try {
   }
   check('360px: 돋보기를 넣어도 맨 위 줄·화면 넘침 없음', gsOverflow, []);
   await page.setViewportSize({ width: 390, height: 844 });
+
+  section('A18. 재료 관리 바로 가기 · 예시 설정 정리 · 재료별 금액 5줄 · 돈가스로 찾기');
+  await nav(page, '#/demo/ingredients');
+  check('재료 관리 위에 바로 가기 2줄', await page.$$eval('#ing-jump .li-title', els => els.map(e => e.textContent.replace(/\s+/g, ' ').trim())), ['직접 만든 재료 0개', '공통 비용 1개']);
+  check('바로 가기가 재료 목록보다 위', await page.evaluate(() => !!(document.getElementById('ing-jump').compareDocumentPosition(document.getElementById('ing-list')) & Node.DOCUMENT_POSITION_FOLLOWING)), true);
+  await page.click('#jump-common');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'common-h');
+  check('공통 비용으로 바로 이동', await page.evaluate(() => document.getElementById('common-h').getBoundingClientRect().top < innerHeight), true);
+  await page.click('#jump-made');
+  await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'made-h');
+  check('다시 눌러도 직접 만든 재료로 이동', true, true);
+  await nav(page, '#/demo/settings');
+  check('예시 가게 설정에는 쓸 수 없는 데이터 제공 동의 칸 없음', await page.locator('#consent-h').count(), 0);
+  await page.click('#set-ind-katsu');
+  await page.getByRole('button', { name: '바꾸기' }).click();
+  await toastHas(page, /양식·카츠로 바꿨어요/, '돈카츠집 예시');
+  await nav(page, '#/demo/menu/demo-roskatsu');
+  const rosLines = await page.$$eval('.ing-row', els => els.length);
+  check('로스카츠: 비싼 재료 5줄만 먼저', await page.$$eval('.ing-row', els => els.filter(e => e.checkVisibility()).length), 5);
+  await expectText(page, '#ing-rest summary', new RegExp('나머지 재료 ' + (rosLines - 5) + '개 보기'), '나머지 재료 펼치기 버튼');
+  await expectText(page, '#v-sum', '4,480원', '합계는 모든 재료');
+  await page.click('#ing-rest > summary');
+  check('펼치면 모든 재료', await page.$$eval('.ing-row', els => els.filter(e => e.checkVisibility()).length), rosLines);
+  await nav(page, '#/demo/home');
+  check('돈카츠집 홈도 큰 카드 4개가 첫 화면에', await page.evaluate(() => { const c = document.querySelectorAll('#home-grid .home-card'); return c[3].getBoundingClientRect().bottom <= innerHeight; }), true);
+  check('손해 금액은 ‘약 −’ 순서로', /−약/.test(await textOf(page, '.home-card:has-text("손익분기점") .hc-sub')), false);
+  await page.click('#search-btn');
+  check('돈가스 → 로스카츠·히레카츠', (await gsSearch('돈가스')).filter(x => /카츠$/.test(x)), ['로스카츠', '히레카츠']);
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });
