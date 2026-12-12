@@ -1203,6 +1203,141 @@ try {
   await reopen('#/demo/search');
   check('찾기: 구매가 → 재료 관리', (await gsSearch('구매가'))[0], '재료 관리');
   check('찾기(예시): 초대 코드 → 내 가게에서 쓰는 직원 초대', (await gsSearch('초대 코드'))[0], /직원 초대/);
+
+  section('A22. 같은 이름 재료 다시 등록할 때 확인 창 (사용성 테스트)');
+  await reopen('#/demo/settings');
+  await page.getByRole('button', { name: '예시 가게 처음 상태로 되돌리기' }).click();
+  await page.click('.sheet [data-act="confirm-yes"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  const DUP_Q = '같은 이름으로 이미 등록된 재료가 있습니다. 새로 등록하시겠습니까?';
+  const ingCount = () => page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.length);
+  const ingsNamed = (key) => page.evaluate((k) => window.__LW_DEBUG__.Data.demo.ingredients.filter(i => i.name.toLowerCase().replace(/\s+/g, '') === k).map(i => i.name + '/' + i.price), key);
+  const fillNewIng = async (name, size, unit, price) => {
+    await page.fill('#if-name', name);
+    await page.$eval('#if-name', e => e.blur()); // 자동완성 목록 닫기
+    await page.fill('#if-size', String(size));
+    await page.selectOption('#if-unit', unit);
+    await page.fill('#if-price', String(price));
+  };
+  const dupDialog = async () => !!(await page.$('#dup-dialog'));
+  await reopen('#/demo/ingredients');
+  let n0 = await ingCount();
+  // 4) 같은 이름이 없으면 바로 등록
+  await page.getByRole('button', { name: '새 재료 등록' }).click();
+  await page.waitForSelector('#ing-form');
+  await fillNewIng('Cheese', 1, 'kg', 20000);
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('같은 이름이 없으면 확인 창 없이 바로 등록', [await dupDialog(), await ingCount()], [false, n0 + 1]);
+  await toastHas(page, '‘Cheese’ 재료를 등록했어요.', '등록 알림');
+  // 1)·2) 공백·대소문자만 다른 이름 → 확인 창
+  await page.getByRole('button', { name: '새 재료 등록' }).click();
+  await page.waitForSelector('#ing-form');
+  await fillNewIng('  c HEESE ', 500, 'g', 9000);
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForSelector('#dup-dialog');
+  check('공백·대소문자 무시하고 같은 이름 → 확인 창 문구', await textOf(page, '#dup-title'), DUP_Q);
+  check('확인 창 버튼 [예] [아니요]', await page.$$eval('#dup-dialog button', bs => bs.map(b => b.textContent.trim())), ['예', '아니요']);
+  check('확인 창에 이미 등록된 재료(산 양·가격) 표시', await textOf(page, '#dup-desc'), /등록된 재료: Cheese[\s\S]*1kg · 20,000원/);
+  check('실수 막기: 처음 초점은 [아니요]', await page.evaluate(() => document.activeElement.id), 'dup-no');
+  check('확인 창은 대화상자로 읽힘', [await page.getAttribute('#dup-dialog', 'role'), await page.getAttribute('#dup-dialog', 'aria-modal')], ['alertdialog', 'true']);
+  check('확인 창이 떠 있는 동안 뒤의 입력 창은 못 누름', await page.$eval('#sheet-root', el => el.hasAttribute('inert')), true);
+  await page.keyboard.press('Tab');
+  check('Tab은 [예]·[아니요] 사이만 오감', await page.evaluate(() => document.activeElement.id), 'dup-yes');
+  await page.keyboard.press('Tab');
+  check('Tab 한 번 더 → [아니요]', await page.evaluate(() => document.activeElement.id), 'dup-no');
+  // 3) 아니요 → 등록 안 함, 입력 그대로
+  await page.getByRole('button', { name: '아니요', exact: true }).click();
+  await page.waitForFunction(() => !document.getElementById('dup-dialog'));
+  check('[아니요] → 등록 안 함', await ingCount(), n0 + 1);
+  check('[아니요] → 입력 창 다시 쓸 수 있음', await page.$eval('#sheet-root', el => el.hasAttribute('inert')), false);
+  check('[아니요] → 입력 창과 적은 값 그대로', [!!(await page.$('#ing-form')), await page.inputValue('#if-name'), await page.inputValue('#if-size'), await page.inputValue('#if-price')], [true, '  c HEESE ', '500', '9,000']);
+  check('[아니요] → 이름 칸으로 초점', await page.evaluate(() => document.activeElement.id), 'if-name');
+  // Esc도 아니요와 같음 (아래 입력 창은 닫히지 않음)
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForSelector('#dup-dialog');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('dup-dialog'));
+  check('Esc → 아니요처럼 등록 안 하고 입력 창 유지', [await ingCount(), !!(await page.$('#ing-form'))], [n0 + 1, true]);
+  // 3) 예 → 새로 등록
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForSelector('#dup-dialog');
+  await page.getByRole('button', { name: '예', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('[예] → 같은 이름이어도 새로 등록', await ingsNamed('cheese'), ['Cheese/20000', 'c HEESE/9000']);
+  // 같은 이름으로 둘 등록해 둔 재료도 이름 그대로면 고칠 수 있음, 다른 재료 이름으로 바꾸는 것은 막음
+  const cheese2 = await page.evaluate(() => window.__LW_DEBUG__.Data.demo.ingredients.find(i => i.name === 'c HEESE').id);
+  await page.click('[data-act="edit-ing"][data-id="' + cheese2 + '"]');
+  await page.waitForSelector('#ing-form');
+  await page.fill('#if-price', '9500');
+  await page.click('#ing-form button[type="submit"]');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('같은 이름 재료도 가격 고치기 됨(확인 창 없음)', await ingsNamed('cheese'), ['Cheese/20000', 'c HEESE/9500']);
+  await page.click('[data-act="edit-ing"][data-id="' + cheese2 + '"]');
+  await page.waitForSelector('#ing-form');
+  await page.fill('#if-name', '돼지 등심');
+  await page.$eval('#if-name', e => e.blur());
+  await page.click('#ing-form button[type="submit"]');
+  await expectText(page, '#e-ingName', '같은 이름의 재료가 이미 있어요. 다른 이름을 적어 주세요', '고칠 때 다른 재료 이름으로 바꾸면 막음');
+  check('고칠 때는 확인 창 없음', await dupDialog(), false);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+
+  // 메뉴 안에서 ‘새 재료’로 넣을 때도 같음
+  await page.evaluate(() => { window.__LW_DEBUG__.App.ui.drafts = {}; });
+  await reopen('#/demo/menu/new');
+  await page.locator('label:has(input[name="costMode"][value="items"])').click();
+  await page.click('#add-line-btn');
+  await page.waitForSelector('#line-form');
+  await page.locator('label:has(input[name="lineTab"][value="new"])').click();
+  await fillNewIng('돼지등심', 1, 'kg', 11000);
+  await page.fill('#lf-qty', '150');
+  await page.selectOption('#lf-unit', 'g');
+  n0 = await ingCount();
+  await page.click('#line-form button[type="submit"]');
+  await page.waitForSelector('#dup-dialog');
+  check('메뉴에서 새 재료: 확인 창 문구', await textOf(page, '#dup-title'), DUP_Q);
+  await page.getByRole('button', { name: '아니요', exact: true }).click();
+  await page.waitForFunction(() => !document.getElementById('dup-dialog'));
+  check('메뉴에서 [아니요] → 재료·줄 모두 안 넣고 입력 그대로', [await ingCount(), await page.evaluate(() => Object.values(window.__LW_DEBUG__.App.ui.drafts)[0].items.length), await page.inputValue('#if-name'), await page.inputValue('#lf-qty')], [n0, 0, '돼지등심', '150']);
+  await page.click('#line-form button[type="submit"]');
+  await page.waitForSelector('#dup-dialog');
+  await page.getByRole('button', { name: '예', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  check('메뉴에서 [예] → 새 재료 등록하고 메뉴에 넣음', [await ingCount(), await page.evaluate(() => { const d = Object.values(window.__LW_DEBUG__.App.ui.drafts)[0]; const ing = window.__LW_DEBUG__.Data.demo.ingredients.find(i => i.id === d.items[0].ingId); return ing.name + '/' + ing.price; })], [n0 + 1, '돼지등심/11000']);
+
+  // 직접 만든 재료도 같음
+  await reopen('#/demo/ingredients');
+  await page.click('#new-made-btn');
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients/made/new');
+  await page.fill('#md-name', '돈카츠 소스');
+  await page.fill('#md-yield', '1');
+  await page.selectOption('#md-yield-unit', 'kg');
+  const dl1 = await page.$eval('#md-lines .led-ing', el => el.dataset.id);
+  await page.selectOption('#md-ing-' + dl1, 'd-miso');
+  await page.fill('#md-qty-' + dl1, '300');
+  await page.selectOption('#md-unit-' + dl1, 'g');
+  const twinOpts = await page.$$eval('#md-ing-' + dl1 + ' option', os => os.map(o => o.textContent).filter(x => /돼지 ?등심/.test(x)));
+  check('직접 만든 재료의 재료 고르기: 같은 이름이 둘이면 산 양·가격으로 구분', twinOpts, ['돼지 등심 · 산 양 1kg · 12,000원', '돼지등심 · 산 양 1kg · 11,000원']);
+  n0 = await ingCount();
+  await page.click('[data-act="md-save"]');
+  await page.waitForSelector('#dup-dialog');
+  check('직접 만든 재료: 확인 창 문구', await textOf(page, '#dup-title'), DUP_Q);
+  await page.getByRole('button', { name: '아니요', exact: true }).click();
+  await page.waitForFunction(() => !document.getElementById('dup-dialog'));
+  check('직접 만든 재료 [아니요] → 등록 안 하고 이 화면 그대로', [await ingCount(), await page.evaluate(() => location.hash), await page.inputValue('#md-name')], [n0, '#/demo/ingredients/made/new', '돈카츠 소스']);
+  await page.click('[data-act="md-save"]');
+  await page.waitForSelector('#dup-dialog');
+  await page.getByRole('button', { name: '예', exact: true }).click();
+  await page.waitForFunction(() => location.hash === '#/demo/ingredients');
+  check('직접 만든 재료 [예] → 등록', await ingCount(), n0 + 1);
+
+  // 엑셀 불러오기: 같은 이름이 여럿이면 어느 것인지 몰라 못 읽은 줄로 안내
+  await reopen('#/demo/share');
+  await page.setInputFiles('#import-file', { name: '재료.csv', mimeType: 'text/csv', buffer: Buffer.from('\ufeff재료 이름,산 양,단위,포장 수,산 가격\n돼지 등심,1,kg,1,13000\n', 'utf8') });
+  await expectText(page, '#import-summary', /못 읽은 줄 1개[\s\S]*돼지 등심: 같은 이름의 재료가 2개 있어서 어느 것을 바꿀지 몰라요/, '엑셀: 같은 이름 재료가 둘이면 바꾸지 않고 안내');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
   await demoCtx.close();
 
   const darkCtx = await browser.newContext({ ...ctxOpts, colorScheme: 'dark' });

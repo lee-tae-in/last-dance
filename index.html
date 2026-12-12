@@ -405,6 +405,12 @@ details.card-sub summary { cursor: pointer; font-weight: 700; min-height: 44px; 
 .ind-tile:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
 .ind-tile:has(input:disabled) { opacity: .6; cursor: default; }
 /* 손가락으로 누르기 쉽게: 글은 작아도 누르는 영역은 40px 이상 */
+.dup-backdrop { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, .55); display: flex; align-items: center; justify-content: center; padding: 16px; animation: fadeIn .15s ease; }
+.dup-dialog { max-width: 420px; width: 100%; padding: 22px 20px 20px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); color: var(--text); box-shadow: 0 12px 32px rgba(0, 0, 0, .3); }
+.dup-title { margin: 0 0 12px; font-size: 18px; font-weight: 700; line-height: 1.5; }
+.dup-list { margin: 0 0 18px; padding: 0; list-style: none; display: grid; gap: 8px; }
+.dup-list li { padding: 10px 12px; border-radius: 12px; background: var(--card-2, rgba(127,127,127,.08)); }
+.dup-dialog .btn-row .btn { flex: 1; min-height: 52px; }
 .draft-bar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 -4px 16px rgba(0,0,0,.14); font-weight: 700; font-size: 17px; }
 .draft-bar a { flex: none; min-height: 40px; display: inline-flex; align-items: center; font-size: 15px; }
 .ing-acts { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
@@ -3743,10 +3749,60 @@ function readIngForm(form) {
     packCount: fd.get('packCount'), price: fd.get('price'), priceKind: fd.get('priceKind') === 'actual' ? 'actual' : 'estimate'
   };
 }
+/** 이름이 같은 재료들 (공백·대소문자 무시). selfId는 빼고 */
+function dupIngs(st, name, selfId) {
+  var key = C.normName(name);
+  if (!key) return [];
+  return st.ingredients.filter(function (i) { return i.id !== selfId && C.normName(i.name) === key; });
+}
+/** 고치는 재료의 이름을 '다른' 재료와 같은 이름으로 바꾸는지 (원래 이름 그대로면 괜찮음: 같은 이름으로 둘 등록해 둔 재료도 고칠 수 있게) */
+function renamedToDup(st, selfId, name) {
+  var self = findIng(st, selfId);
+  if (self && C.normName(self.name) === C.normName(name)) return false;
+  return dupIngs(st, name, selfId).length > 0;
+}
+/** 같은 이름의 재료를 또 등록할 때 묻는 창. 예 → true, 아니요·Esc → false (입력한 내용은 그대로) */
+function confirmDupIng(dups) {
+  return new Promise(function (resolve) {
+    var old = document.getElementById('dup-dialog');
+    if (old) old.parentNode.remove();
+    var opener = document.activeElement;
+    var wrap = document.createElement('div');
+    wrap.className = 'dup-backdrop';
+    wrap.innerHTML = '<div id="dup-dialog" class="dup-dialog" role="alertdialog" aria-modal="true" aria-labelledby="dup-title" aria-describedby="dup-desc">' +
+      '<p id="dup-title" class="dup-title">같은 이름으로 이미 등록된 재료가 있습니다. 새로 등록하시겠습니까?</p>' +
+      '<ul id="dup-desc" class="dup-list">' + dups.map(function (i) {
+        return '<li>등록된 재료: <b>' + esc(i.name) + '</b><br><span class="tiny">' + esc(ingAmountText(i)) + '</span></li>';
+      }).join('') + '</ul>' +
+      '<div class="btn-row"><button type="button" class="btn btn-primary" id="dup-yes">예</button>' +
+      '<button type="button" class="btn btn-secondary" id="dup-no">아니요</button></div></div>';
+    // 뒤의 화면·입력 창은 누르거나 읽히지 않게
+    var blocked = [$('#app'), $('#sheet-root')].filter(function (el) { return el && !el.hasAttribute('inert'); });
+    blocked.forEach(function (el) { el.setAttribute('inert', ''); });
+    document.body.appendChild(wrap);
+    var yes = $('#dup-yes', wrap), no = $('#dup-no', wrap), done = false;
+    function finish(ok) {
+      if (done) return;
+      done = true;
+      wrap.remove();
+      blocked.forEach(function (el) { el.removeAttribute('inert'); });
+      if (!ok && opener && document.contains(opener) && opener.focus) opener.focus();
+      resolve(ok);
+    }
+    yes.addEventListener('click', function () { finish(true); });
+    no.addEventListener('click', function () { finish(false); });
+    wrap.addEventListener('keydown', function (e) {
+      e.stopPropagation(); // 아래 입력 창(시트)의 Esc·Tab 처리로 넘어가지 않게
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      else if (e.key === 'Tab') { e.preventDefault(); (document.activeElement === yes ? no : yes).focus(); }
+    });
+    no.focus(); // 실수로 두 번 등록하지 않게 '아니요'에 먼저 둠
+  });
+}
 function validateIng(v, st, selfId) {
   var e = {};
   if (!v.name) e.ingName = '재료 이름을 적어 주세요';
-  else if (st.ingredients.some(function (i) { return i.id !== selfId && C.normName(i.name) === C.normName(v.name); })) e.ingName = '같은 이름의 재료가 이미 있어요. ‘등록한 재료에서 고르기’에서 골라 주세요';
+  else if (selfId && renamedToDup(st, selfId, v.name)) e.ingName = '같은 이름의 재료가 이미 있어요. 다른 이름을 적어 주세요';
   if (!C.isPos(v.packSize)) e.packSize = '산 양을 0보다 큰 숫자로 적어 주세요';
   var cnt = C.num(v.packCount);
   if (!(Number.isInteger(cnt) && cnt >= 1)) e.packCount = '포장 수는 1 이상의 정수로 적어 주세요';
@@ -3863,6 +3919,14 @@ function submitLine(form) {
   }
   if (!C.isPos(qty)) errors.qty = '' + UW.han + '에 쓰는 양을 0보다 큰 숫자로 적어 주세요';
   if (!showErrors($('.sheet'), errors)) return;
+  var dups = newIng ? dupIngs(st, newIng.name, null) : [];
+  if (dups.length) {
+    confirmDupIng(dups).then(function (yes) { if (yes) submitLineNow(ls, d, qty, unit, ingId, newIng); else { var f = $('#if-name', form); if (f) f.focus(); } });
+    return;
+  }
+  submitLineNow(ls, d, qty, unit, ingId, newIng);
+}
+function submitLineNow(ls, d, qty, unit, ingId, newIng) {
   if (newIng) {
     ingId = newId('i');
     var created = Object.assign({ id: ingId, updatedAt: nowIso() }, ingFromForm(newIng));
@@ -4012,7 +4076,8 @@ function ledRowHtml(pfx, l, map, choices) {
   var ing = map.get(l.ingId), dim = ing ? C.unitDim(ing.packUnit) : null, id = esc(l.id), lc = ledLineCost(l, map);
   var nm = ing ? ing.name : '재료';
   var opts = '<option value="">재료 고르기</option>' + choices.map(function (i) {
-    return '<option value="' + esc(i.id) + '"' + (i.id === l.ingId ? ' selected' : '') + '>' + esc(i.name + (i.made ? ' (직접 만듦)' : '')) + '</option>';
+    var twin = choices.some(function (o) { return o.id !== i.id && C.normName(o.name) === C.normName(i.name); });
+    return '<option value="' + esc(i.id) + '"' + (i.id === l.ingId ? ' selected' : '') + '>' + esc(i.name + (i.made ? ' (직접 만듦)' : '') + (twin ? ' · ' + ingAmountText(i) : '')) + '</option>';
   }).join('');
   return '<li class="led-row">' +
     '<select class="select led-ing" id="' + pfx + '-ing-' + id + '" data-change="led-ing" data-pfx="' + pfx + '" data-id="' + id + '" aria-label="들어간 재료">' + opts + '</select>' +
@@ -4108,7 +4173,7 @@ function saveMade() {
   if (!d) return;
   var errors = {}, name = String(d.name || '').trim().slice(0, 30), y = C.num(d.yieldQty);
   if (!name) errors.mdName = '이름을 적어 주세요';
-  else if (st.ingredients.some(function (i) { return i.id !== d.id && C.normName(i.name) === C.normName(name); })) errors.mdName = '같은 이름의 재료가 이미 있어요';
+  else if (d.id && renamedToDup(st, d.id, name)) errors.mdName = '같은 이름의 재료가 이미 있어요. 다른 이름을 적어 주세요';
   if (!(y > 0 && isFinite(y))) errors.mdYield = '완성량을 0보다 큰 숫자로 적어 주세요';
   var filled = d.recipe.filter(function (l) { return l.ingId || String(l.qty).trim() !== ''; });
   var badLine = null;
@@ -4125,6 +4190,14 @@ function saveMade() {
     if (badLine && !errors.mdName && !errors.mdYield) { var f = document.getElementById('md-' + badLine.field + '-' + badLine.id); if (f) f.focus(); }
     return;
   }
+  var dups = d.id ? [] : dupIngs(st, name, null);
+  if (dups.length) {
+    confirmDupIng(dups).then(function (yes) { if (yes) saveMadeNow(d, c, name, y, filled); else { var f = $('#md-name'); if (f) f.focus(); } });
+    return;
+  }
+  saveMadeNow(d, c, name, y, filled);
+}
+function saveMadeNow(d, c, name, y, filled) {
   var undo = makeUndo(), isNew = !d.id, id = d.id || newId('i');
   var recipe = filled.map(function (l) { return { id: l.id, ingId: l.ingId, qty: C.num(l.qty), unit: l.unit }; });
   commit(function (s) {
@@ -4327,6 +4400,15 @@ function saveIngredient(form) {
   var errors = validateIng(v, st, id);
   if (!showErrors(form, errors)) return;
   if (ingSanityStop(form, ingFromForm(v))) return;
+  var dups = id ? [] : dupIngs(st, v.name, null);
+  if (dups.length) {
+    confirmDupIng(dups).then(function (yes) { if (yes) saveIngredientNow(form, id, v); else { var f = $('#if-name', form); if (f) f.focus(); } });
+    return;
+  }
+  saveIngredientNow(form, id, v);
+}
+function saveIngredientNow(form, id, v) {
+  var st = S();
   var undo = makeUndo();
   var used = id ? menusUsingDeep(st, id) : [];
   commit(function (s) {
@@ -5253,7 +5335,8 @@ function planIngImport(st, rows) {
     if (!unit) return bad('단위는 g·kg·mL·L·개 중 하나로 적어 주세요');
     if (!(count > 0 && isFinite(count))) return bad('포장 수를 1 이상의 숫자로 적어 주세요');
     if (!(price > 0 && isFinite(price))) return bad('산 가격을 0보다 큰 숫자로 적어 주세요');
-    var old = st.ingredients.filter(function (i) { return C.normName(i.name) === key; })[0];
+    var olds = st.ingredients.filter(function (i) { return C.normName(i.name) === key; }), old = olds[0];
+    if (olds.length > 1) return bad('같은 이름의 재료가 ' + olds.length + '개 있어서 어느 것을 바꿀지 몰라요. 재료 관리에서 직접 고쳐 주세요');
     if (old && old.made) return bad('직접 만든 재료와 이름이 같아서 불러오지 않아요');
     var kind = r.hasKind && r.priceKind ? (/실제/.test(r.priceKind) ? 'actual' : 'estimate') : (old ? old.priceKind : 'estimate');
     var data = { name: name, packSize: size, packUnit: unit, packCount: count, price: price, priceKind: kind };
